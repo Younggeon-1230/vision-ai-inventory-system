@@ -40,3 +40,6 @@ videos/
 Thumbs.db
 *:Zone.Identifier
 
+
+# App runtime data (SQLite DB, snapshots)
+runtime/

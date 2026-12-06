@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect width=%2216%22 height=%2216%22 rx=%223%22 fill=%22%232B5C8A%22/%3E%3C/svg%3E">
+  <title>Vision AI 창고 재고 실사 시스템</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+<header class="topbar">
+  <div>
+    <p class="eyebrow">VISION AI · WMS형 재고 실사</p>
+    <h1>창고 재고 실사 시스템</h1>
+  </div>
+  <div class="badges">
+    <span id="segBadge" class="badge">모델 확인 중</span>
+    <span id="stateBadge" class="badge muted">구역 없음</span>
+  </div>
+</header>
+
+<div id="alertBanner" class="alert hidden" role="alert">
+  <strong>재고 부족</strong>
+  <span id="alertText"></span>
+</div>
+
+<main class="layout">
+  <section class="panel camera-panel">
+    <div class="panel-head">
+      <h2>카메라</h2>
+      <span id="motionText" class="hint"></span>
+    </div>
+    <div id="stage" class="stage">
+      <video id="video" autoplay playsinline muted></video>
+      <img id="still" class="hidden" alt="업로드한 사진">
+      <canvas id="overlay"></canvas>
+      <div id="stagePlaceholder" class="placeholder">
+        <p>카메라를 켜거나 사진을 업로드하세요</p>
+      </div>
+      <div id="dragHint" class="drag-hint hidden">재고가 쌓이는 영역을 드래그하세요 · 위쪽에 빈 공간을 포함해 주세요</div>
+    </div>
+    <div class="toolbar">
+      <button id="btnCamera" class="btn primary">카메라 켜기</button>
+      <button id="btnZone" class="btn" disabled>구역 지정</button>
+      <button id="btnMeasure" class="btn" disabled>지금 실사</button>
+      <label class="btn ghost">사진 업로드<input id="fileInput" type="file" accept="image/*" hidden></label>
+    </div>
+    <p id="message" class="message"></p>
+  </section>
+
+  <aside class="side">
+    <section class="panel">
+      <div class="panel-head"><h2>재고 현황</h2><span id="zoneName" class="hint"></span></div>
+      <div class="gauge-row">
+        <div class="gauge" aria-label="재고율 막대">
+          <div id="gaugeFill" class="gauge-fill"></div>
+          <div id="gaugeLine" class="gauge-threshold"></div>
+        </div>
+        <div class="gauge-text">
+          <p id="levelText" class="level">--%</p>
+          <p id="levelSub" class="hint">구역을 지정하면 측정을 시작합니다</p>
+          <p id="lastMeasured" class="hint"></p>
+        </div>
+      </div>
+      <svg id="history" class="history" viewBox="0 0 300 70" preserveAspectRatio="none" aria-label="재고율 변화"></svg>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head"><h2>설정</h2></div>
+      <label class="field"><span>품목 이름</span><input id="inName" value="A4 용지"></label>
+      <label class="field"><span>인식 프롬프트 (영어)</span><input id="inPrompt" value="book"></label>
+      <label class="field"><span>알림 기준 (% 미만)</span>
+        <span class="inline"><input id="inThreshold" type="number" min="1" max="99" value="35"><button id="btnThreshold" class="btn small">적용</button></span>
+      </label>
+      <p class="hint">구역의 아래쪽 경계 = 0%, 위쪽 경계 = 100%</p>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head"><h2>이벤트 기록</h2></div>
+      <ul id="events" class="events"></ul>
+    </section>
+  </aside>
+</main>
+
+<section id="comparePanel" class="panel compare hidden">
+  <div class="panel-head">
+    <h2>서버 재시작 비교</h2>
+    <button id="btnDismiss" class="btn small">닫기</button>
+  </div>
+  <p id="compareText" class="compare-text"></p>
+  <div class="compare-grid">
+    <figure><img id="cmpBefore" alt="서버 종료 시 화면"><figcaption id="cmpBeforeCap"></figcaption></figure>
+    <figure><img id="cmpAfter" alt="재시작 후 화면"><figcaption id="cmpAfterCap"></figcaption></figure>
+  </div>
+</section>
+
+<script src="{{ url_for('static', filename='js/app.js') }}"></script>
+</body>
+</html>

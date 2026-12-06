@@ -1,0 +1,8 @@
+# 웹 앱 (집 PC: background 모드, GPU 불필요)
+flask>=3.0
+numpy>=1.26
+opencv-python-headless>=4.8,<4.12   # 4.12부터 numpy 2 필수 → sam3 환경(numpy<2)과 충돌
+pillow>=10
+
+# 테스트
+pytest>=8

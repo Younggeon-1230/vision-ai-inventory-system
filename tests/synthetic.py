@@ -1,0 +1,26 @@
+"""테스트용 합성 화면: 벽 앞 책상 위에 책이 쌓인 모습을 옆에서 본 장면."""
+
+import numpy as np
+
+FRAME_W, FRAME_H = 640, 480
+TABLE_Y = 400  # 책상 윗면 (구역 아래쪽 경계)
+ROI = dict(x=220, y=100, w=200, h=300)  # 높이 300px = 100%
+BOOK_COLORS = [(40, 60, 170), (60, 140, 40), (150, 80, 30), (30, 30, 30), (120, 40, 120)]
+
+
+def scene(stack_px: int, hand_x: int | None = None) -> np.ndarray:
+    """stack_px: 책 더미 높이(px). hand_x: 손(살색 사각형) 위치."""
+    img = np.full((FRAME_H, FRAME_W, 3), (225, 228, 230), np.uint8)  # 밝은 회색 벽
+    img[TABLE_Y:] = (90, 120, 150)  # 책상
+    book_h = 22
+    y = TABLE_Y
+    i = 0
+    while y > TABLE_Y - stack_px:
+        top = max(TABLE_Y - stack_px, y - book_h)
+        img[top:y - 2, 250:390] = BOOK_COLORS[i % len(BOOK_COLORS)]
+        img[y - 2:y, 250:390] = (245, 245, 240)  # 책 사이 종이 면
+        y -= book_h
+        i += 1
+    if hand_x is not None:
+        img[60:200, hand_x:hand_x + 70] = (120, 160, 210)
+    return img

@@ -1,43 +1,108 @@
 # Vision AI Inventory System
 
-Vision AI 파운데이션 모델을 이용해 소규모 비품창고의 관찰 재고와 장부 재고를 비교하고, 재고 부족·불일치·재주문점 도달 상태를 관리자에게 알리는 WMS형 재고 실사 시스템입니다.
+Vision AI 파운데이션 모델을 이용한 **창고 재고 실사 시스템**입니다.
+웹캠 화면에서 재고가 쌓이는 구역을 지정하면, 물품이 드나드는 움직임을 감지하고
+움직임이 멈춘 뒤 비전 모델로 재고 높이를 다시 재서 재고율(%)을 갱신합니다.
+재고율이 기준 아래로 내려가면 보충 알림을 띄웁니다.
 
-## 핵심 원칙
+## 시연 시나리오
 
-- 영상 관찰 결과가 장부 재고를 자동으로 변경하지 않습니다.
-- 불일치 발견 → 확인 요청 → 관리자 승인 → 재고 조정 및 사유 기록 순서로 처리합니다.
-- 모델 체크포인트, API 토큰, 운영 데이터베이스와 생성 영상은 Git에 저장하지 않습니다.
-- SAM 2.1, Grounding DINO 연구 프로젝트와 최종 애플리케이션 코드를 분리해 관리합니다.
+책 더미를 A4 용지 재고라고 가정합니다.
 
-## 계획된 구성
+1. 웹캠에 책 더미(높이 약 6~7cm)가 보이게 둡니다. 카메라는 **옆에서** 바라봅니다.
+2. **[구역 지정]** → 책이 쌓인 곳을 드래그합니다. 아래쪽 경계를 바닥(책상 면)에 맞추고,
+   위쪽은 약 10cm 높이까지 잡습니다. 구역의 아래쪽 = 0%, 위쪽 = 100%입니다.
+3. 초기 실사로 현재 재고율(약 60~70%)이 표시됩니다.
+4. 책을 **추가**하면 → 움직임 감지 → 손이 빠지고 안정되면 자동 실사 → 재고율 증가(입고 감지).
+5. 책 여러 권을 **빼면** → 같은 방식으로 재고율 감소(반출 감지).
+6. 재고율이 알림 기준(기본 35%) **미만**이 되면
+   `A4 용지의 재고가 35% 미만입니다. 추가 보충이 필요합니다.` 알림이 뜹니다.
+
+### 확장: 서버 재시작 비교
+
+- 서버를 끌 때(Ctrl+C) 그 순간의 화면과 재고율을 DB에 저장합니다.
+- 서버를 다시 켜고 카메라를 켜면 자동으로 한 번 실사해, 종료 시점과 재고율이 다르면
+  두 화면을 나란히 보여 줍니다 ("서버가 꺼져 있던 동안 재고 변화").
+
+## 동작 원리
 
 ```text
-app/        Flask API와 재고 업무 로직
-vision/     SAM 3, Optical Flow, Grounding DINO 어댑터
-database/   SQLite 스키마와 repository
-templates/  서버 렌더링 웹 UI
-static/     CSS와 JavaScript
-tests/      단위·통합 테스트
-docs/       기획과 아키텍처 문서
+웹캠(브라우저) ─▶ /frame ─▶ 구역 움직임 감지 (프레임 차이 + Optical Flow)
+                              │ 움직임이 멈추면
+                              ▼
+                       세그멘터로 물품 마스크 생성 (SAM 3 또는 배경차이)
+                              ▼
+               구역 안 마스크의 가장 높은 지점 → 재고율(%)
+                              ▼
+            증가/감소 기록 · 기준 미만이면 알림 · SQLite 저장
 ```
 
-## 개발 로드맵
+| 세그멘터 | 설정 | 용도 |
+|---|---|---|
+| `sam3` | `VISION_SEGMENTER=sam3` | 학교 PC(RTX 2080 SUPER). 프롬프트(예: `book`)로 물품을 찾아 분할 |
+| `background` | 기본값 | GPU 불필요. 구역 위쪽 빈 공간의 색과 다른 픽셀을 물품으로 봄. 집 개발용·비상용 |
 
-1. 비품·로케이션·장부 재고·재주문점 모델링
-2. 카메라 프레임 기반 관찰 수량 집계
-3. 장부 재고와 관찰 재고 비교
-4. 불일치 및 부족 알림
-5. 관리자 승인과 조정 이력 관리
-6. Optical Flow 기반 반출·반입 이벤트 보조 감지
+SAM 3 로드에 실패하면 자동으로 `background`로 전환합니다(`VISION_FALLBACK=1`).
+
+## 실행 방법
+
+### 집 PC (Windows, GPU 없음)
+
+1. [Python 3.12](https://www.python.org/downloads/) 설치 (설치 화면에서 **Add python.exe to PATH** 체크)
+2. 터미널(VS Code의 PowerShell)에서:
+
+```powershell
+git clone https://github.com/Younggeon-1230/vision-ai-inventory-system.git
+cd vision-ai-inventory-system
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+python -m pytest          # 테스트 확인
+python run.py             # http://127.0.0.1:5000 접속
+```
+
+웹캠이 없으면 **[사진 업로드]**로 사진을 넣고 구역을 지정해 시험할 수 있습니다.
+
+### 학교 PC (WSL, sam3 환경)
+
+```bash
+conda activate sam3
+cd ~/work/vision_ai/vision-ai-inventory-system
+git pull
+pip install "flask>=3.0" "opencv-python-headless>=4.8,<4.12"   # numpy<2 유지
+python -c "import numpy; print(numpy.__version__)"              # 1.26.x 인지 확인
+python tools/sam3_smoke_test.py data/books.jpg book              # SAM 3 단독 확인
+VISION_SEGMENTER=sam3 python run.py
+```
+
+Windows 브라우저에서 `http://127.0.0.1:5000`을 엽니다.
+
+## 폴더 구성
+
+```text
+app/        Flask 앱, 구역 감시 상태머신 (monitor.py)
+vision/     재고율 계산(geometry), 움직임 감지(motion), 세그멘터(segmenters)
+database/   SQLite 스키마와 저장소
+templates/  웹 페이지
+static/     CSS, JavaScript
+tests/      단위·통합 테스트 (합성 장면으로 시연 흐름 검증)
+tools/      SAM 3 단독 확인 스크립트
+runtime/    실행 중 생성되는 DB와 스냅샷 (Git 제외)
+```
 
 ## 기반 연구 프로젝트
 
-- SAM 2.1 실시간 분할, Optical Flow 및 Async Hybrid Tracking
-- Grounding DINO 1.6 Pro 텍스트 기반 객체 검출
+이 저장소가 최종 프로젝트입니다. 아래 두 저장소는 앞선 실험 기록으로, 수정하지 않고 참고용으로 보존합니다.
+코드를 통째로 복사하지 않고, 필요한 아이디어만 이 저장소 구조에 맞게 다시 작성했습니다.
 
-이 저장소에는 위 연구 저장소 전체를 복사하지 않고, 검증된 기능을 명확한 어댑터 경계로 재사용하거나 재작성할 예정입니다.
+| 저장소 | 내용 | 이 프로젝트에서 이어받은 것 |
+|---|---|---|
+| [SAM2.1](https://github.com/Younggeon-1230/SAM2.1) | SAM 2.1 웹캠 분할, Optical Flow, Async Hybrid 추적, 성능 계측 | 브라우저 웹캠 → Flask 프레임 전송 구조, Optical Flow 움직임 감지, "무거운 모델은 필요할 때만" 설계 |
+| [grounding-dino-flask](https://github.com/Younggeon-1230/grounding-dino-flask) | Grounding DINO 1.6 Pro 텍스트 기반 다중 객체 검출 | 텍스트 프롬프트로 물품을 지정하는 방식 (SAM 3로 대체, 향후 교차 검증용) |
 
-## 현재 상태
+## 한계
 
-프로젝트 초기 구조와 저장소 안전 규칙을 구성하는 단계입니다. 애플리케이션 기능은 아직 구현하지 않았습니다.
-
+- 단일 카메라이므로 실제 cm를 재지 않고, **구역 높이 대비 비율**만 계산합니다.
+- 카메라와 구역 아래쪽 경계가 고정돼 있어야 합니다.
+- 물품이 구역 밖으로 넘치거나 다른 물체가 구역 안에 남아 있으면 오차가 생깁니다.
+- 모델 체크포인트, API 토큰, 실행 DB는 Git에 저장하지 않습니다.

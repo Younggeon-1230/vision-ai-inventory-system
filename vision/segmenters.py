@@ -1,0 +1,164 @@
+"""물품 마스크를 만드는 세그멘터 어댑터.
+
+모든 세그멘터는 같은 형태로 동작한다.
+    segment(frame_bgr, roi, prompt) -> 구역 크기(roi.h, roi.w)의 bool 마스크
+
+- ``Sam3Segmenter``      : SAM 3 텍스트 프롬프트 분할 (학교 PC, GPU 필요)
+- ``BackgroundSegmenter``: 구역 위쪽 빈 공간의 색과 다른 픽셀을 물품으로 보는 고전적 방식
+                           (GPU 없이 동작. 집 개발용이자 시연 비상용)
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+from dataclasses import dataclass, field
+
+import cv2
+import numpy as np
+
+from .geometry import Roi
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class SegmentResult:
+    mask: np.ndarray  # (roi.h, roi.w) bool
+    instances: int  # 찾은 객체 수 (배경차이 방식은 연결 영역 수)
+    scores: list[float] = field(default_factory=list)
+
+
+class BackgroundSegmenter:
+    """구역 위쪽 기준 띠(빈 공간)의 색을 배경으로 보고, 그와 다른 픽셀을 물품으로 본다.
+
+    구역을 지정할 때 위쪽에 빈 공간이 있어야 기준색을 잡을 수 있다
+    (예: 책 높이 6~7cm, 구역 높이 10cm).
+    """
+
+    name = "background"
+
+    def __init__(self, color_threshold: float = 28.0) -> None:
+        self.color_threshold = color_threshold
+        self._bg_lab: dict[int, np.ndarray] = {}
+
+    def calibrate(self, zone_id: int, frame_bgr: np.ndarray, roi: Roi, band_ratio: float = 0.12) -> None:
+        crop = roi.crop(frame_bgr)
+        band = crop[: max(2, int(roi.h * band_ratio))]
+        lab = cv2.cvtColor(band, cv2.COLOR_BGR2LAB).reshape(-1, 3).astype(np.float32)
+        self._bg_lab[zone_id] = np.median(lab, axis=0)
+
+    def has_calibration(self, zone_id: int) -> bool:
+        return zone_id in self._bg_lab
+
+    def set_calibration(self, zone_id: int, lab: list[float]) -> None:
+        self._bg_lab[zone_id] = np.asarray(lab, dtype=np.float32)
+
+    def get_calibration(self, zone_id: int) -> list[float] | None:
+        bg = self._bg_lab.get(zone_id)
+        return None if bg is None else [float(v) for v in bg]
+
+    def segment(self, frame_bgr: np.ndarray, roi: Roi, prompt: str, zone_id: int = 0) -> SegmentResult:
+        if zone_id not in self._bg_lab:
+            self.calibrate(zone_id, frame_bgr, roi)
+        crop = roi.crop(frame_bgr)
+        lab = cv2.cvtColor(cv2.GaussianBlur(crop, (5, 5), 0), cv2.COLOR_BGR2LAB).astype(np.float32)
+        dist = np.linalg.norm(lab - self._bg_lab[zone_id], axis=2)
+        mask = (dist > self.color_threshold).astype(np.uint8)
+        kernel = np.ones((5, 5), np.uint8)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+        count, _ = cv2.connectedComponents(mask)
+        return SegmentResult(mask=mask.astype(bool), instances=max(0, count - 1))
+
+
+class Sam3Segmenter:
+    """SAM 3 텍스트 프롬프트 분할.
+
+    구역을 약간 넓혀 잘라낸 이미지에 SAM 3를 실행하고, 점수가 기준 이상인
+    모든 인스턴스 마스크를 합쳐 구역 크기로 돌려준다. 모델은 처음 쓸 때 한 번만 읽는다.
+    공식 README의 ``build_sam3_image_model``/``Sam3Processor`` API만 사용한다.
+    """
+
+    name = "sam3"
+
+    def __init__(self, score_threshold: float = 0.5, margin_ratio: float = 0.15) -> None:
+        self.score_threshold = score_threshold
+        self.margin_ratio = margin_ratio
+        self._processor = None
+        self._lock = threading.Lock()
+        self.load_error: str | None = None
+
+    @property
+    def ready(self) -> bool:
+        return self._processor is not None
+
+    def load(self) -> None:
+        with self._lock:
+            if self._processor is not None:
+                return
+            try:
+                from sam3.model.sam3_image_processor import Sam3Processor
+                from sam3.model_builder import build_sam3_image_model
+
+                log.info("SAM 3 모델을 불러오는 중...")
+                model = build_sam3_image_model()
+                self._processor = Sam3Processor(model)
+                log.info("SAM 3 모델 준비 완료")
+            except Exception as exc:  # pragma: no cover - 학교 PC에서만 실행
+                self.load_error = f"{type(exc).__name__}: {exc}"
+                log.exception("SAM 3 모델 로드 실패")
+                raise
+
+    def segment(self, frame_bgr: np.ndarray, roi: Roi, prompt: str, zone_id: int = 0) -> SegmentResult:
+        from PIL import Image
+
+        self.load()
+        frame_h, frame_w = frame_bgr.shape[:2]
+        area = roi.expanded(self.margin_ratio, frame_w, frame_h)
+        crop_rgb = cv2.cvtColor(area.crop(frame_bgr), cv2.COLOR_BGR2RGB)
+
+        with self._lock:
+            state = self._processor.set_image(Image.fromarray(crop_rgb))
+            output = self._processor.set_text_prompt(state=state, prompt=prompt)
+
+        masks = _to_numpy(output.get("masks"))
+        scores = _to_numpy(output.get("scores"))
+        if masks is None or masks.size == 0:
+            return SegmentResult(mask=np.zeros((roi.h, roi.w), bool), instances=0)
+
+        masks = masks.reshape(-1, masks.shape[-2], masks.shape[-1]) > 0.5
+        scores = scores.reshape(-1) if scores is not None else np.ones(len(masks))
+        keep = scores >= self.score_threshold
+
+        union = np.zeros(masks.shape[-2:], bool)
+        for m in masks[keep]:
+            union |= m
+        if union.shape != (area.h, area.w):
+            union = cv2.resize(union.astype(np.uint8), (area.w, area.h), interpolation=cv2.INTER_NEAREST).astype(bool)
+
+        # 넓힌 영역 좌표 → 원래 구역 좌표로 잘라낸다.
+        ox, oy = roi.x - area.x, roi.y - area.y
+        roi_mask = union[oy : oy + roi.h, ox : ox + roi.w]
+        return SegmentResult(
+            mask=roi_mask,
+            instances=int(keep.sum()),
+            scores=[round(float(s), 3) for s in scores],
+        )
+
+
+def _to_numpy(value):
+    if value is None:
+        return None
+    if hasattr(value, "detach"):
+        value = value.detach().float().cpu().numpy()
+    return np.asarray(value)
+
+
+def create_segmenter(kind: str):
+    kind = (kind or "background").lower()
+    if kind == "sam3":
+        return Sam3Segmenter()
+    if kind == "background":
+        return BackgroundSegmenter()
+    raise ValueError(f"알 수 없는 세그멘터: {kind} (sam3 또는 background)")

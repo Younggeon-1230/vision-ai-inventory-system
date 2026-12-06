@@ -30,6 +30,13 @@
       <h2>카메라</h2>
       <span id="motionText" class="hint"></span>
     </div>
+    <div class="toolbar">
+      <button id="btnCamera" class="btn primary">카메라 켜기</button>
+      <button id="btnZone" class="btn" disabled>구역 지정</button>
+      <button id="btnMeasure" class="btn" disabled>지금 실사</button>
+      <label class="btn ghost">사진 업로드<input id="fileInput" type="file" accept="image/*" hidden></label>
+    </div>
+    <p id="message" class="message"></p>
     <div id="stage" class="stage">
       <video id="video" autoplay playsinline muted></video>
       <img id="still" class="hidden" alt="업로드한 사진">
@@ -39,13 +46,6 @@
       </div>
       <div id="dragHint" class="drag-hint hidden">재고가 쌓이는 영역을 드래그하세요 · 위쪽에 빈 공간을 포함해 주세요</div>
     </div>
-    <div class="toolbar">
-      <button id="btnCamera" class="btn primary">카메라 켜기</button>
-      <button id="btnZone" class="btn" disabled>구역 지정</button>
-      <button id="btnMeasure" class="btn" disabled>지금 실사</button>
-      <label class="btn ghost">사진 업로드<input id="fileInput" type="file" accept="image/*" hidden></label>
-    </div>
-    <p id="message" class="message"></p>
   </section>
 
   <aside class="side">

@@ -51,6 +51,12 @@
   const toFrame = (px, py, box) => [(px - box.x) / box.scale, (py - box.y) / box.scale];
   const toScreen = (fx, fy, box) => [box.x + fx * box.scale, box.y + fy * box.scale];
 
+  // 카메라 화면 틀을 영상(사진) 비율에 맞춘다 → 위아래 빈 여백이 생기지 않게
+  function fitStage() {
+    const [w, h] = mediaSize();
+    if (w && h) $("stage").style.aspectRatio = `${w} / ${h}`;
+  }
+
   function updateButtons() {
     const hasMedia = !!source;
     $("btnZone").disabled = !hasMedia;
@@ -69,6 +75,7 @@
     video.srcObject = stream;
     await video.play();
     source = "camera";
+    fitStage();
     still.classList.add("hidden");
     video.classList.remove("hidden");
     $("btnCamera").textContent = "카메라 끄기";
@@ -110,6 +117,7 @@
     still.src = URL.createObjectURL(file);
     await still.decode();
     source = "image";
+    fitStage();
     video.classList.add("hidden");
     still.classList.remove("hidden");
     updateButtons();
@@ -287,7 +295,8 @@
     const ty = zone ? 68 - (zone.alert_threshold / 100) * 66 : -10;
     svg.innerHTML =
       `<line x1="0" x2="300" y1="${ty}" y2="${ty}" stroke="#B7791F" stroke-dasharray="4 4" stroke-width="1"/>` +
-      `<polyline points="${xy}" fill="none" stroke="#2B5C8A" stroke-width="2"/>`;
+      `<polyline points="${xy}" fill="none" stroke="#2B5C8A" stroke-width="2"/>` +
+      `<circle cx="${xy.split(" ").pop().split(",")[0]}" cy="${xy.split(" ").pop().split(",")[1]}" r="3" fill="#2B5C8A"/>`;
   }
 
   function renderCompare(cmp) {
@@ -348,6 +357,7 @@
   });
   $("btnDismiss").addEventListener("click", () => api("/api/restart-compare/dismiss", { method: "POST" }).catch(() => {}));
   window.addEventListener("resize", draw);
+  video.addEventListener("resize", fitStage); // 카메라 해상도가 바뀔 때
 
   updateButtons();
   pollStatus();

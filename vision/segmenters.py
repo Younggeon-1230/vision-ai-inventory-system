@@ -78,6 +78,8 @@ class Sam3Segmenter:
     구역을 약간 넓혀 잘라낸 이미지에 SAM 3를 실행하고, 점수가 기준 이상인
     모든 인스턴스 마스크를 합쳐 구역 크기로 돌려준다. 모델은 처음 쓸 때 한 번만 읽는다.
     공식 README의 ``build_sam3_image_model``/``Sam3Processor`` API만 사용한다.
+    공식 예제 노트북처럼 bfloat16 autocast 안에서 실행한다
+    (autocast 없이 실행하면 "mat1 and mat2 must have the same dtype" 오류가 난다).
     """
 
     name = "sam3"
@@ -101,14 +103,25 @@ class Sam3Segmenter:
                 from sam3.model.sam3_image_processor import Sam3Processor
                 from sam3.model_builder import build_sam3_image_model
 
+                import torch
+
+                torch.backends.cuda.matmul.allow_tf32 = True
+                torch.backends.cudnn.allow_tf32 = True
                 log.info("SAM 3 모델을 불러오는 중...")
-                model = build_sam3_image_model()
-                self._processor = Sam3Processor(model)
+                with self._autocast():
+                    model = build_sam3_image_model()
+                    self._processor = Sam3Processor(model)
                 log.info("SAM 3 모델 준비 완료")
             except Exception as exc:  # pragma: no cover - 학교 PC에서만 실행
                 self.load_error = f"{type(exc).__name__}: {exc}"
                 log.exception("SAM 3 모델 로드 실패")
                 raise
+
+    @staticmethod
+    def _autocast():
+        import torch
+
+        return torch.autocast("cuda", dtype=torch.bfloat16)
 
     def segment(self, frame_bgr: np.ndarray, roi: Roi, prompt: str, zone_id: int = 0) -> SegmentResult:
         from PIL import Image
@@ -118,7 +131,7 @@ class Sam3Segmenter:
         area = roi.expanded(self.margin_ratio, frame_w, frame_h)
         crop_rgb = cv2.cvtColor(area.crop(frame_bgr), cv2.COLOR_BGR2RGB)
 
-        with self._lock:
+        with self._lock, self._autocast():
             state = self._processor.set_image(Image.fromarray(crop_rgb))
             output = self._processor.set_text_prompt(state=state, prompt=prompt)
 

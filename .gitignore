@@ -43,3 +43,6 @@ Thumbs.db
 
 # App runtime data (SQLite DB, snapshots)
 runtime/
+
+# Test photos and local data
+data/

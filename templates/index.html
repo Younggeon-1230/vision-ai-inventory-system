@@ -79,8 +79,6 @@
             <option value="left">꽂기 ← (오른쪽부터)</option>
           </select></label>
           <label>알림 기준 (% 미만)<input id="inThreshold" type="number" min="1" max="99" value="35"></label>
-          <label>최대 수량 <small>(장부 비교 · 선택)</small><input id="inCapacity" type="number" min="1" max="999" placeholder="비우면 %만 관리"></label>
-          <label>허용 오차 (±개)<input id="inTolerance" type="number" min="0" max="99" value="1"></label>
         </div>
         <p id="zfHint" class="zf-hint">재고가 쌓이는 영역을 드래그하세요. 아래쪽 경계 = 0%, 위쪽 경계 = 100%</p>
       </form>
@@ -139,7 +137,23 @@
       <svg class="zc-spark" viewBox="0 0 120 34" preserveAspectRatio="none"></svg>
     </div>
     <div class="zc-bar"><i class="zc-fill"></i><i class="zc-tick"></i></div>
-    <div class="zc-ledger hidden">
+    <div class="zc-ledger off">
+      <div class="zl-offrow">
+        <span class="zl-offtext">장부 미사용 · 재고율만 관리 중</span>
+        <button class="btn small zl-startbtn" title="최대 수량과 기초 재고를 입력해 장부를 켭니다">장부 시작</button>
+      </div>
+      <form class="zl-start hidden" autocomplete="off">
+        <div class="zl-startgrid">
+          <label>최대 수량<input type="number" class="zs-cap" min="1" max="999" required></label>
+          <label>초기 장부 수량<input type="number" class="zs-book" min="0" max="999" required></label>
+          <label>허용 오차 (±개)<input type="number" class="zs-tol" min="0" max="99" value="1" required></label>
+        </div>
+        <p class="zs-hint"></p>
+        <div class="zl-startbtns">
+          <button type="submit" class="btn small primary">시작</button>
+          <button type="button" class="btn small zs-cancel">취소</button>
+        </div>
+      </form>
       <div class="zl-row">
         <span class="zl-text"></span>
         <span class="zl-pill"></span>
@@ -148,7 +162,6 @@
         <input type="number" class="zl-qty" min="0" max="999" value="1" aria-label="전표 수량">
         <button class="btn small zl-in" title="입고 전표 등록">입고</button>
         <button class="btn small zl-out" title="출고 전표 등록">출고</button>
-        <button class="btn small zl-set" title="입력한 수량으로 장부 설정">장부 설정</button>
         <button class="btn small zl-adjust" title="장부를 현재 실사 수량으로 맞춤">재고 조정</button>
       </div>
     </div>
@@ -157,7 +170,7 @@
       <div class="zc-actions">
         <label class="zc-thr">기준<input type="number" min="1" max="99"><span>%</span></label>
         <button class="btn small zc-measure">실사</button>
-        <button class="icon-btn zc-ledgerset" aria-label="장부 비교 설정" title="장부 비교 설정 (최대 수량·허용 오차)">
+        <button class="icon-btn zc-ledgerset" aria-label="장부 시작/끄기" title="장부 시작 / 장부 끄기">
           <svg viewBox="0 0 16 16"><path d="M3 2.5h7.5L13 5v8.5H3z M10.5 2.5V5H13 M5.5 8h5 M5.5 10.5h5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round"/></svg>
         </button>
         <button class="icon-btn zc-move" aria-label="구역 위치 다시 지정" title="구역 위치 다시 지정 (카메라가 움직였을 때)">

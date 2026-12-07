@@ -106,3 +106,26 @@ def test_ledger_api(client):
     res = client.patch(f"/api/zones/{zid}", json={"capacity": 12, "tolerance": 2})
     assert res.get_json()["zone"]["capacity"] == 12 and res.get_json()["zone"]["tolerance"] == 2
     assert client.patch(f"/api/zones/{zid}", json={}).status_code == 400
+
+
+def test_ledger_start_api(client):
+    client.post("/frame", data=jpeg(scene(180)), content_type="image/jpeg")
+    zone = client.post("/api/zones", json={"name": "A4 용지", "prompt": "book", **ROI, "alert_threshold": 15}).get_json()["zone"]
+    zid = zone["id"]
+    assert zone["ledger"]["state"] == "off" and zone["capacity"] is None
+
+    res = client.post(f"/api/zones/{zid}/ledger/start", json={"capacity": 10, "book_qty": 6, "tolerance": 1})
+    body = res.get_json()["zone"]
+    assert res.status_code == 200 and body["capacity"] == 10 and body["ledger"]["book_qty"] == 6
+    assert body["ledger"]["state"] in ("match", "waiting")
+
+    for bad in ({"capacity": 0, "book_qty": 1}, {"capacity": 10, "book_qty": -1}, {"capacity": 10}, {"capacity": 10, "book_qty": 1, "tolerance": 100}, {"capacity": "x", "book_qty": 1}):
+        res = client.post(f"/api/zones/{zid}/ledger/start", json=bad)
+        assert res.status_code == 400 and res.get_json()["error"], bad
+    assert client.post("/api/zones/9999/ledger/start", json={"capacity": 10, "book_qty": 1}).status_code == 404
+
+    txns = client.get(f"/api/zones/{zid}/transactions").get_json()["transactions"]
+    assert [t["kind"] for t in txns] == ["open"] and txns[0]["book_after"] == 6
+
+    off = client.patch(f"/api/zones/{zid}", json={"capacity": None}).get_json()["zone"]  # 장부 끄기
+    assert off["ledger"]["state"] == "off"

@@ -184,13 +184,21 @@ b { font-weight: 700; }
 .zc-ledger { margin-top: 9px; padding: 8px 10px; border-radius: 9px; background: var(--soft); border: 1px solid transparent; }
 .zc-ledger.mismatch { background: var(--red-bg); border-color: var(--red-line); }
 .zc-ledger.pending { background: #F4F6F9; border-color: var(--line-strong); }
-.zl-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+.zc-ledger.off { background: transparent; border: 1px dashed var(--line-strong); }
+.zl-offrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; color: var(--muted); }
+.zl-start { margin-top: 8px; }
+.zl-startgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.zl-startgrid label { display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; color: var(--muted); }
+.zl-startgrid input { font: inherit; font-size: 13px; padding: 4px 6px; border: 1px solid var(--line-strong); border-radius: 7px; background: #fff; color: var(--ink); width: 100%; box-sizing: border-box; }
+.zs-hint { margin: 7px 0 0; font-size: 12.5px; color: var(--navy); font-weight: 600; }
+.zl-startbtns { display: flex; gap: 6px; margin-top: 7px; }
+.zl-row {  display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
 .zl-text b { font-size: 15px; font-variant-numeric: tabular-nums; }
 .zl-text em { font-style: normal; font-weight: 700; margin-left: 2px; }
 .zl-text em.neg { color: var(--red); }
 .zl-text em.pos { color: var(--navy); }
 .zl-pill { font-size: 11.5px; font-weight: 700; padding: 2px 8px; border-radius: 999px; white-space: nowrap; background: #E7F4EE; color: var(--up); }
-.zl-pill.unset, .zl-pill.waiting { background: #EEF1F5; color: var(--muted); }
+.zl-pill.waiting { background: #EEF1F5; color: var(--muted); }
 .zl-pill.pending { background: #E6EEF7; color: var(--navy); }
 .zl-pill.mismatch { background: var(--red); color: #fff; }
 .zl-cause { display: block; font-size: 12px; color: var(--red); font-weight: 600; margin-top: 3px; }

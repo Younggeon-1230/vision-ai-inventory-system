@@ -219,6 +219,18 @@ def create_app(config: dict | None = None) -> Flask:
             return error(str(exc), 409)
         return jsonify({"ok": True, "zone": zone})
 
+    @app.post("/api/zones/<int:zone_id>/ledger/start")
+    def post_ledger_start(zone_id: int):
+        """장부 시작: 최대 수량·초기 장부 수량·허용 오차를 한 번에 저장한다."""
+        if zone_id not in monitor.zones:
+            return error("구역을 찾을 수 없습니다.", 404)
+        body = request.get_json(force=True, silent=True) or {}
+        try:
+            zone = monitor.start_ledger(zone_id, body.get("capacity"), body.get("book_qty"), body.get("tolerance", 1))
+        except ValueError as exc:
+            return error(str(exc))
+        return jsonify({"ok": True, "zone": zone})
+
     @app.get("/api/zones/<int:zone_id>/transactions")
     def get_transactions(zone_id: int):
         return jsonify({"ok": True, "transactions": repo.transactions(zone_id, limit=50)})

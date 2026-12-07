@@ -351,6 +351,35 @@ class ZoneMonitor:
         self.repo.add_event(rt.id, "setting", f"장부 설정 변경: {text}")
         self._evaluate_ledger(rt, trigger="setting")
 
+    def start_ledger(self, zone_id: int, capacity, book_qty, tolerance=1) -> dict:
+        """장부를 켠다(지연 초기화): 최대 수량·허용 오차를 저장하고 기초 재고("open" 전표)를 기록한다."""
+        rt = self.get_zone(zone_id)
+        try:
+            capacity = int(capacity)
+            book_qty = int(book_qty)
+            tolerance = 1 if tolerance in (None, "") else int(tolerance)
+        except (TypeError, ValueError):
+            raise ValueError("최대 수량·장부 수량·허용 오차는 정수여야 합니다.") from None
+        if not 1 <= capacity <= 999:
+            raise ValueError("최대 수량은 1~999개 사이여야 합니다.")
+        if book_qty < 0:
+            raise ValueError("장부 수량은 0 이상이어야 합니다.")
+        if not 0 <= tolerance <= 99:
+            raise ValueError("허용 오차는 0~99개 사이여야 합니다.")
+        before = rt.book_qty if rt.capacity is not None else None
+        self.repo.update_ledger_settings(rt.id, capacity, tolerance)
+        self.repo.add_transaction(rt.id, "open", book_qty, before, book_qty, "기초 재고")
+        self.repo.update_book_qty(rt.id, book_qty)
+        with self._lock:
+            rt.zone = self.repo.zone(rt.id)
+        obs = rt.observed_qty
+        text = f"장부 시작 · 최대 {capacity}개 · 기초 재고 {book_qty}개"
+        if obs is not None:
+            text += f" (실사 약 {obs}개)"
+        self.repo.add_event(rt.id, "ledger", text, before, book_qty)
+        self._evaluate_ledger(rt, trigger="setting")
+        return rt.to_status()
+
     def ledger(self, zone_id: int, kind: str, qty: int | None = None, memo: str = "") -> dict:
         """장부 전표를 등록한다. 장부 수량은 오직 여기서만 바뀐다.
 
@@ -362,7 +391,7 @@ class ZoneMonitor:
         if kind not in LEDGER_KINDS:
             raise ValueError("전표 종류는 in / out / set / adjust 중 하나여야 합니다.")
         if rt.capacity is None:
-            raise ValueError("먼저 이 구역의 최대 수량을 설정하세요. 최대 수량이 있어야 실사 수량과 장부를 비교할 수 있습니다.")
+            raise ValueError("장부가 꺼져 있습니다. 카드의 [장부 시작]으로 최대 수량과 기초 재고를 먼저 입력하세요.")
         before = rt.book_qty
         if kind == "adjust":
             if rt.observed_qty is None:
@@ -383,7 +412,7 @@ class ZoneMonitor:
                 if qty < 1:
                     raise ValueError("전표 수량은 1개 이상이어야 합니다.")
                 if before is None:
-                    raise ValueError("장부가 아직 없습니다. 먼저 장부 수량을 입력하거나 [실사값으로 시작]을 누르세요.")
+                    raise ValueError("장부가 아직 없습니다. 먼저 [장부 시작]을 누르세요.")
                 after = before + qty if kind == "in" else before - qty
                 if after < 0:
                     raise ValueError(f"장부 수량({before}개)보다 많이 출고할 수 없습니다.")
@@ -565,13 +594,15 @@ class ZoneMonitor:
     def _measure_one(self, rt: ZoneRuntime, frame: np.ndarray, source: str) -> dict:
         zone, roi = rt.zone, rt.roi
         started = time.perf_counter()
+        prev_level = rt.level  # 이번 측정 전 재고율 (빈 구역의 "인식 0개"를 오류로 남기지 않기 위해)
         result = self.segmenter.segment(frame, roi, zone["prompt"], zone_id=rt.id, direction=rt.direction)
         level_res = compute_fill_level(result.mask, roi, direction=rt.direction)
         elapsed_ms = int((time.perf_counter() - started) * 1000)
 
         image_name = self._save_snapshot(frame, rt, level_res.top_y, level_res.level, result.mask, level_res.edge_x)
-        if result.instances == 0:
-            # 아무것도 못 찾은 경우: 원본 화면을 남기고 점수를 기록해 원인을 확인할 수 있게 한다.
+        if result.instances == 0 and prev_level is not None and prev_level > 0:
+            # 있던 물건이 갑자기 안 보이는 경우: 원본 화면을 남기고 점수를 기록해 원인을 확인할 수 있게 한다.
+            # (처음 실사이거나 원래 0%인 빈 구역은 정상이므로 남기지 않는다)
             raw_name = image_name.replace("m_", "raw_", 1)
             cv2.imwrite(str(self.snapshot_dir / raw_name), frame, [cv2.IMWRITE_JPEG_QUALITY, 92])
             best = max(result.scores) if result.scores else None
@@ -604,7 +635,8 @@ class ZoneMonitor:
 
     def _record_change(self, rt: ZoneRuntime, before: float | None, after: float, source: str) -> None:
         if before is None:
-            self.repo.add_event(rt.id, "measure", f"초기 실사: 재고 {after:.0f}%", None, after)
+            text = "초기 실사: 재고 없음" if after <= 0 else f"초기 실사: 재고 {after:.0f}%"
+            self.repo.add_event(rt.id, "measure", text, None, after)
             return
         if source == "restart":  # 재시작 비교는 restart_diff 이벤트로 따로 남긴다
             return

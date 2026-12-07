@@ -13,7 +13,7 @@
   const ZONE_COLORS = ["#2B5C8A", "#2F7D6D", "#6A4C93", "#B5651D", "#3B7EA1", "#8E3B5E"];
   const AMBER = "#C27C0E";
   // direction: up = 쌓기(아래→위), right = 꽂기(왼쪽부터), left = 꽂기(오른쪽부터)
-  // capacity: 가득 찼을 때 수량 (장부 비교용, 비우면 %만 관리)
+  // capacity: 가득 찼을 때 수량 ([장부 시작] 창의 기본값)
   const PRESETS = [
     { name: "A4 용지", prompt: "book", direction: "up", capacity: 10 },
     { name: "복사용지 박스", prompt: "box", direction: "up", capacity: 5 },
@@ -244,7 +244,6 @@
       $("inName").value = s.name;
       $("inPrompt").value = s.prompt;
       $("inDirection").value = s.direction;
-      $("inCapacity").value = s.capacity;
       markPreset();
     }
   }
@@ -264,7 +263,6 @@
     $("inName").value = p.name;
     $("inPrompt").value = p.prompt;
     $("inDirection").value = p.direction;
-    $("inCapacity").value = p.capacity;
     markPreset();
   });
   $("inName").addEventListener("input", markPreset);
@@ -318,8 +316,6 @@
       name: $("inName").value.trim(), prompt: $("inPrompt").value.trim(),
       alert_threshold: Number($("inThreshold").value),
       direction: $("inDirection").value,
-      capacity: $("inCapacity").value ? Number($("inCapacity").value) : null,
-      tolerance: Number($("inTolerance").value || 1),
       ...rect,
     };
     setMessage(`'${body.name}' 구역 저장 후 초기 실사 중...`);
@@ -557,19 +553,68 @@
     };
     card.querySelector(".zl-in").addEventListener("click", () => ledger("in"));
     card.querySelector(".zl-out").addEventListener("click", () => ledger("out"));
-    card.querySelector(".zl-set").addEventListener("click", () => ledger("set"));
     card.querySelector(".zl-adjust").addEventListener("click", () => ledger("adjust"));
-    card.querySelector(".zc-ledgerset").addEventListener("click", async () => {
-      const z = (status?.zones || []).find((x) => x.id === zoneId);
-      const cap = prompt(`'${z?.name}' 구역이 가득 찼을 때 몇 개인가요?\n(최대 수량 · 비우면 장부 비교를 끕니다)`, z?.capacity ?? "");
-      if (cap === null) return;
-      const tol = cap.trim() ? prompt("허용 오차 (±개)", z?.tolerance ?? 1) : z?.tolerance ?? 1;
-      if (tol === null) return;
+
+    // ---- [장부 시작]: 최대 수량·초기 장부 수량·허용 오차를 한 번에 입력
+    const zone = () => (status?.zones || []).find((x) => x.id === zoneId);
+    const form = card.querySelector(".zl-start");
+    const cap = form.querySelector(".zs-cap");
+    const book = form.querySelector(".zs-book");
+    const tol = form.querySelector(".zs-tol");
+    const hint = form.querySelector(".zs-hint");
+    const calcBook = () => {
+      const z = zone();
+      const c = Number(cap.value);
+      return z && z.level != null && c > 0 ? Math.round((z.level / 100) * c) : 0;
+    };
+    const updateHint = () => {
+      const z = zone();
+      if (!z || z.level == null) { hint.textContent = "아직 실사 결과가 없습니다 · 초기 장부 수량을 직접 입력하세요"; return; }
+      hint.textContent = z.level <= 0
+        ? "현재 재고 없음 → 0개로 시작"
+        : `현재 재고율 ${pct(z.level)}% → 실사 약 ${calcBook()}개`;
+    };
+    const openForm = () => {
+      const z = zone();
+      const preset = PRESETS.find((p) => p.name === z?.name && p.capacity);
+      cap.value = preset ? preset.capacity : 10;
+      tol.value = 1;
+      book.value = calcBook();
+      book.dataset.edited = "";
+      updateHint();
+      form.classList.remove("hidden");
+      card.dataset.starting = "1";
+      cap.focus();
+    };
+    const closeForm = () => { form.classList.add("hidden"); delete card.dataset.starting; };
+    card.querySelector(".zl-startbtn").addEventListener("click", () => (form.classList.contains("hidden") ? openForm() : closeForm()));
+    card.querySelector(".zs-cancel").addEventListener("click", closeForm);
+    cap.addEventListener("input", () => { if (!book.dataset.edited) book.value = calcBook(); updateHint(); });
+    book.addEventListener("input", () => { book.dataset.edited = "1"; });
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const name = card.querySelector(".zc-name").textContent;
       try {
-        await api(`/api/zones/${zoneId}`, { method: "PATCH", json: { capacity: cap.trim() ? Number(cap) : null, tolerance: Number(tol) } });
-        setMessage(cap.trim() ? `장부 비교 설정 · 최대 ${cap}개 · 허용 오차 ±${tol}개` : "장부 비교를 껐습니다.");
+        const data = await api(`/api/zones/${zoneId}/ledger/start`, {
+          method: "POST",
+          json: { capacity: Number(cap.value), book_qty: Number(book.value), tolerance: Number(tol.value) },
+        });
+        closeForm();
+        setMessage(`${name} · 장부 시작 · 최대 ${data.zone.capacity}개 · 기초 재고 ${data.zone.ledger.book_qty}개`);
         await refreshStatus();
       } catch (err) { setMessage(err.message, true); }
+    });
+    card.querySelector(".zc-ledgerset").addEventListener("click", async () => {
+      const z = zone();
+      if (z && z.ledger && !["off", "unset"].includes(z.ledger.state)) {
+        if (!confirm(`'${z.name}' 구역의 장부를 끌까요? 재고율 감시는 계속되고, 전표 기록은 남습니다.`)) return;
+        try {
+          await api(`/api/zones/${zoneId}`, { method: "PATCH", json: { capacity: null } });
+          setMessage(`${z.name} · 장부를 껐습니다.`);
+          await refreshStatus();
+        } catch (err) { setMessage(err.message, true); }
+      } else if (form.classList.contains("hidden")) openForm();
+      else closeForm();
     });
     card.querySelector(".zc-move").addEventListener("click", () => {
       if (!source) { setMessage("카메라나 동영상을 먼저 켜세요.", true); return; }
@@ -609,24 +654,24 @@
     updateLedger(card, z);
   }
 
-  const LEDGER_PILL = { unset: "장부 미설정", waiting: "실사 대기", match: "일치", pending: "확인 중", mismatch: "불일치" };
+  const LEDGER_PILL = { waiting: "실사 대기", match: "일치", pending: "확인 중", mismatch: "불일치" };
   const CAUSE_TEXT = { txn: "전표 처리 후 실물 재고 변화 미확인", loss: "원인 추정: 미등록 반출", gain: "원인 추정: 미등록 입고" };
 
   function updateLedger(card, z) {
     const box = card.querySelector(".zc-ledger");
     const L = z.ledger || { state: "off" };
-    box.classList.toggle("hidden", L.state === "off");
-    if (L.state === "off") return;
-    box.className = `zc-ledger ${L.state}`;
+    const off = L.state === "off" || L.state === "unset";  // 장부가 꺼진 구역 (capacity 또는 장부 수량 없음)
+    box.className = `zc-ledger ${off ? "off" : L.state}`;
+    card.querySelector(".zl-offrow").classList.toggle("hidden", !off);
+    card.querySelector(".zl-row").classList.toggle("hidden", off);
+    card.querySelector(".zl-actions").classList.toggle("hidden", off);
+    if (off) return;
+    card.querySelector(".zl-start").classList.add("hidden");
+    delete card.dataset.starting;
     const obs = L.observed_qty == null ? "--" : L.observed_qty;
-    let text;
-    if (L.state === "unset") {
-      text = `실사 약 <b>${obs}</b>개 <small>/ 최대 ${z.capacity}</small> · 장부 수량을 입력하세요`;
-    } else {
-      const d = L.diff;
-      const diff = d == null || d === 0 ? "" : `<em class="${d < 0 ? "neg" : "pos"}">(${d > 0 ? "+" : "−"}${Math.abs(d)})</em>`;
-      text = `장부 <b>${L.book_qty}</b>개 · 실사 약 <b>${obs}</b>개 ${diff}`;
-    }
+    const d = L.diff;
+    const diff = d == null || d === 0 ? "" : `<em class="${d < 0 ? "neg" : "pos"}">(${d > 0 ? "+" : "−"}${Math.abs(d)})</em>`;
+    let text = `장부 <b>${L.book_qty}</b>개 · 실사 약 <b>${obs}</b>개 ${diff}`;
     if ((L.state === "pending" || L.state === "mismatch") && L.cause) text += `<span class="zl-cause">${CAUSE_TEXT[L.cause]}</span>`;
     const t = card.querySelector(".zl-text");
     if (t.dataset.html !== text) { t.innerHTML = text; t.dataset.html = text; }
@@ -636,15 +681,6 @@
       ? `확인 중 ${Math.min(Math.floor(L.pending_sec), grace)}/${Math.round(grace)}초`
       : LEDGER_PILL[L.state] || L.state;
     pill.className = `zl-pill ${L.state}`;
-    const unset = L.state === "unset";
-    card.querySelector(".zl-in").classList.toggle("hidden", unset);
-    card.querySelector(".zl-out").classList.toggle("hidden", unset);
-    card.querySelector(".zl-set").classList.toggle("hidden", !unset);
-    card.querySelector(".zl-adjust").textContent = unset ? "실사값으로 시작" : "재고 조정";
-    const qty = card.querySelector(".zl-qty");
-    if (unset && document.activeElement !== qty && qty.dataset.mode !== "unset") { qty.value = L.observed_qty ?? 0; }
-    if (!unset && qty.dataset.mode === "unset") qty.value = 1;
-    qty.dataset.mode = unset ? "unset" : "set";
   }
 
   function renderSpark(svg, points, z, color) {

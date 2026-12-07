@@ -123,3 +123,54 @@ def test_ledger_validation(tmp_path):
     with pytest.raises(ValueError):
         m.add_zone("이상한 수량", "box", **dict(ROI, x=10), alert_threshold=15, capacity=5000)
     repo.close()
+
+
+def test_empty_zone_then_start_ledger(tmp_path):
+    """빈 구역은 오류 없이 감시를 시작하고, 필요할 때 [장부 시작]으로 장부를 켠다."""
+    m, repo = make_monitor(tmp_path, grace=0)
+    feed(m, scene(0))
+    zid = m.add_zone("A4 용지", "book", **ROI, alert_threshold=15)["id"]
+    z = m.get_zone(zid)
+    assert "error" not in kinds(m, zid)
+    assert z.level == 0 and z.ledger_state() == "off"
+    assert any("초기 실사: 재고 없음" in e["message"] for e in repo.events(zid, limit=50))
+    assert not list((tmp_path / "snap").glob("raw_*"))
+
+    m.start_ledger(zid, capacity=10, book_qty=0)
+    assert z.ledger_state() == "match"
+    txn = repo.transactions(zid)[0]
+    assert txn["kind"] == "open" and txn["book_before"] is None and txn["book_after"] == 0
+    assert any("장부 시작 · 최대 10개 · 기초 재고 0개" in e["message"] for e in repo.events(zid, limit=50))
+
+    m.ledger(zid, "in", 5)  # 입고 전표 → 아직 물건이 없다
+    assert z.ledger_state() == "mismatch" and z.mismatch_cause == "txn"
+
+    move_then_settle(m, scene(150))  # 실제로 물건을 채우면 일치
+    assert z.observed_qty == 5 and z.ledger_state() == "match"
+    repo.close()
+
+
+def test_zero_after_stock_is_an_error(tmp_path):
+    """있던 재고가 갑자기 0이 되면 인식 실패일 수 있으므로 오류와 원본 사진을 남긴다."""
+    m, repo = make_monitor(tmp_path, grace=0)
+    feed(m, scene(150))
+    zid = m.add_zone("A4 용지", "book", **ROI, alert_threshold=15)["id"]
+    assert m.get_zone(zid).level > 0 and "error" not in kinds(m, zid)
+    move_then_settle(m, scene(0))
+    assert m.get_zone(zid).level == 0
+    assert "error" in kinds(m, zid)
+    assert list((tmp_path / "snap").glob("raw_*"))
+    repo.close()
+
+
+def test_start_ledger_validation(tmp_path):
+    m, repo = make_monitor(tmp_path, grace=0)
+    feed(m, scene(150))
+    zid = m.add_zone("노트", "notebook", **ROI, alert_threshold=15)["id"]
+    for cap, book, tol in [(0, 1, 1), (1000, 1, 1), (None, 1, 1), (10, -1, 1), (10, None, 1), (10, "abc", 1), (10, 1, 100)]:
+        with pytest.raises(ValueError):
+            m.start_ledger(zid, cap, book, tol)
+    assert m.get_zone(zid).ledger_state() == "off" and repo.transactions(zid) == []
+    with pytest.raises(ValueError):
+        m.ledger(zid, "open", 3)  # "open"은 start_ledger 전용
+    repo.close()

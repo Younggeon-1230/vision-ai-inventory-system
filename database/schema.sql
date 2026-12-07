@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE TABLE IF NOT EXISTS transactions (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     zone_id     INTEGER NOT NULL REFERENCES zones(id),
-    kind        TEXT    NOT NULL,              -- in / out / set / adjust
+    kind        TEXT    NOT NULL,              -- in / out / set / adjust / open(장부 시작)
     qty         INTEGER NOT NULL,              -- 전표 수량 (set·adjust는 설정한 장부 수량)
     book_before INTEGER,
     book_after  INTEGER NOT NULL,

@@ -6,7 +6,8 @@
         ▲                                                              │
         └──────────── 재고율 갱신, 입고/반출 기록, 부족 알림 ◀──────────┘
 
-- 카메라 한 대의 화면에 품목별 구역을 여러 개 지정할 수 있다 (예: A4 용지, 복사용지 박스, 종이컵).
+- 카메라 한 대의 화면에 품목별 구역을 여러 개 지정할 수 있다 (예: A4 용지, 복사용지 박스, 파일철).
+- 구역마다 측정 방향이 있다: 쌓는 물건은 아래→위, 세워 꽂는 물건은 가로(왼→오 또는 오→왼).
 - 움직임은 Optical Flow로 구역마다 따로 본다 (가벼운 연산, 매 프레임).
 - 무거운 세그멘터(SAM 3)는 움직임이 멈춘 구역에만 한 번 실행한다.
 - 손이 구역 안에서 움직이는 동안에는 그 구역을 측정하지 않는다.
@@ -26,7 +27,7 @@ import cv2
 import numpy as np
 
 from database.repository import Repository, now_iso
-from vision.geometry import Roi, compute_fill_level
+from vision.geometry import DIRECTIONS, Roi, compute_fill_level
 from vision.motion import MotionDetector
 
 log = logging.getLogger(__name__)
@@ -68,6 +69,7 @@ class ZoneRuntime:
         self.state = "idle"
         self.level: float | None = None
         self.top_y: int | None = None
+        self.edge_x: int | None = None
         self.instances = 0
         self.alert_active = False
         self.last_motion = 0.0
@@ -88,6 +90,10 @@ class ZoneRuntime:
         return self.zone["name"]
 
     @property
+    def direction(self) -> str:
+        return self.zone.get("direction") or "up"
+
+    @property
     def threshold(self) -> float:
         return float(self.zone["alert_threshold"])
 
@@ -98,6 +104,8 @@ class ZoneRuntime:
     def to_status(self) -> dict:
         data = {k: self.zone[k] for k in ("id", "name", "prompt", "x", "y", "w", "h", "alert_threshold")}
         data.update(
+            direction=self.direction,
+            edge_x=self.edge_x,
             state=self.state,
             level=self.level,
             top_y=self.top_y,
@@ -165,7 +173,11 @@ class ZoneMonitor:
             raise KeyError(f"구역 {zone_id}을(를) 찾을 수 없습니다.")
         return rt
 
-    def add_zone(self, name: str, prompt: str, x: int, y: int, w: int, h: int, alert_threshold: float) -> dict:
+    def add_zone(
+        self, name: str, prompt: str, x: int, y: int, w: int, h: int, alert_threshold: float, direction: str = "up"
+    ) -> dict:
+        if direction not in DIRECTIONS:
+            raise ValueError("측정 방향은 up(쌓기), right·left(꽂기) 중 하나여야 합니다.")
         if len(self.zones) >= self.settings.max_zones:
             raise ValueError(f"구역은 최대 {self.settings.max_zones}개까지 지정할 수 있습니다.")
         frame = self.latest_frame()
@@ -178,15 +190,18 @@ class ZoneMonitor:
         if any(z.name == name for z in self._zone_list()):
             raise ValueError(f"'{name}' 구역이 이미 있습니다. 다른 이름을 쓰세요.")
 
-        zone_id = self.repo.create_zone(name, prompt, roi.x, roi.y, roi.w, roi.h, float(alert_threshold))
+        zone_id = self.repo.create_zone(name, prompt, roi.x, roi.y, roi.w, roi.h, float(alert_threshold), direction)
         if hasattr(self.segmenter, "calibrate"):
-            self.segmenter.calibrate(zone_id, frame, roi)
+            self.segmenter.calibrate(zone_id, frame, roi, direction=direction)
             self.repo.save_bg_lab(zone_id, self.segmenter.get_calibration(zone_id))
         rt = ZoneRuntime(self.repo.zone(zone_id))
         with self._lock:
             self.zones[zone_id] = rt
+        how = "쌓기 (아래→위)" if direction == "up" else "꽂기 (왼쪽→오른쪽)" if direction == "right" else "꽂기 (오른쪽→왼쪽)"
         self.repo.add_event(
-            zone_id, "zone", f"구역 지정 ({roi.w}×{roi.h}px) · 프롬프트 \"{prompt}\" · 알림 기준 {alert_threshold:g}% 미만"
+            zone_id,
+            "zone",
+            f"구역 지정 ({roi.w}×{roi.h}px) · {how} · 프롬프트 \"{prompt}\" · 알림 기준 {alert_threshold:g}% 미만",
         )
         self.measure(zone_id, source="init")
         return rt.to_status()
@@ -202,12 +217,12 @@ class ZoneMonitor:
             raise ValueError("구역이 너무 작습니다. 조금 더 크게 드래그하세요.")
         self.repo.update_zone_rect(rt.id, roi.x, roi.y, roi.w, roi.h)
         if hasattr(self.segmenter, "calibrate"):
-            self.segmenter.calibrate(rt.id, frame, roi)
+            self.segmenter.calibrate(rt.id, frame, roi, direction=rt.direction)
             self.repo.save_bg_lab(rt.id, self.segmenter.get_calibration(rt.id))
         with self._lock:
             rt.zone = self.repo.zone(rt.id)
             rt.roi = roi
-            rt.top_y = None
+            rt.top_y = rt.edge_x = None
             rt.pending_restart = None
             rt.reset_motion()
         self.repo.add_event(rt.id, "zone", f"구역 위치 재설정 ({roi.w}×{roi.h}px)")
@@ -327,11 +342,11 @@ class ZoneMonitor:
     def _measure_one(self, rt: ZoneRuntime, frame: np.ndarray, source: str) -> dict:
         zone, roi = rt.zone, rt.roi
         started = time.perf_counter()
-        result = self.segmenter.segment(frame, roi, zone["prompt"], zone_id=rt.id)
-        level_res = compute_fill_level(result.mask, roi)
+        result = self.segmenter.segment(frame, roi, zone["prompt"], zone_id=rt.id, direction=rt.direction)
+        level_res = compute_fill_level(result.mask, roi, direction=rt.direction)
         elapsed_ms = int((time.perf_counter() - started) * 1000)
 
-        image_name = self._save_snapshot(frame, rt, level_res.top_y, level_res.level, result.mask)
+        image_name = self._save_snapshot(frame, rt, level_res.top_y, level_res.level, result.mask, level_res.edge_x)
         if result.instances == 0:
             # 아무것도 못 찾은 경우: 원본 화면을 남기고 점수를 기록해 원인을 확인할 수 있게 한다.
             raw_name = image_name.replace("m_", "raw_", 1)
@@ -346,7 +361,7 @@ class ZoneMonitor:
         before, after = rt.level, level_res.level
         self.repo.add_measurement(rt.id, after, result.instances, source, self.segmenter.name, image_name)
         with self._lock:
-            rt.level, rt.top_y, rt.instances = after, level_res.top_y, result.instances
+            rt.level, rt.top_y, rt.edge_x, rt.instances = after, level_res.top_y, level_res.edge_x, result.instances
             rt.last_measured_at = now_iso()
             rt.last_error = None
         self._record_change(rt, before, after, source)
@@ -412,7 +427,13 @@ class ZoneMonitor:
             )
 
     def _save_snapshot(
-        self, frame: np.ndarray, rt: ZoneRuntime, top_y: int | None, level: float, mask: np.ndarray | None = None
+        self,
+        frame: np.ndarray,
+        rt: ZoneRuntime,
+        top_y: int | None,
+        level: float,
+        mask: np.ndarray | None = None,
+        edge_x: int | None = None,
     ) -> str:
         roi = rt.roi
         img = frame.copy()
@@ -424,6 +445,8 @@ class ZoneMonitor:
         cv2.rectangle(img, (roi.x, roi.y), (roi.x + roi.w, roi.y + roi.h), (138, 92, 43), 2)
         if top_y is not None:
             cv2.line(img, (roi.x, top_y), (roi.x + roi.w, top_y), (0, 165, 255), 2)
+        if edge_x is not None:
+            cv2.line(img, (edge_x, roi.y), (edge_x, roi.y + roi.h), (0, 165, 255), 2)
         cv2.putText(img, f"{level:.0f}%", (roi.x + 6, max(20, roi.y - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (138, 92, 43), 2)
         name = f"m_{rt.id}_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.jpg"
         cv2.imwrite(str(self.snapshot_dir / name), img, [cv2.IMWRITE_JPEG_QUALITY, 85])
@@ -437,7 +460,7 @@ class ZoneMonitor:
         for rt in self._zone_list():
             if rt.level is None:
                 continue
-            name = self._save_snapshot(frame, rt, rt.top_y, rt.level)
+            name = self._save_snapshot(frame, rt, rt.top_y, rt.level, edge_x=rt.edge_x)
             self.repo.add_measurement(rt.id, rt.level, rt.instances, "shutdown", self.segmenter.name, name)
             self.repo.add_event(rt.id, "shutdown", f"서버 종료 스냅샷 저장: 재고 {rt.level:.0f}%")
 

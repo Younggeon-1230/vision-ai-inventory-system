@@ -22,7 +22,14 @@ class Repository:
         self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+        self._migrate()
         self._conn.commit()
+
+    def _migrate(self) -> None:
+        """예전 DB 파일에 새 칼럼을 추가한다 (기존 기록은 그대로 둔다)."""
+        cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(zones)").fetchall()}
+        if "direction" not in cols:
+            self._conn.execute("ALTER TABLE zones ADD COLUMN direction TEXT NOT NULL DEFAULT 'up'")
 
     def close(self) -> None:
         with self._lock:
@@ -39,10 +46,13 @@ class Repository:
             return [dict(r) for r in self._conn.execute(sql, params).fetchall()]
 
     # ---- zones ---------------------------------------------------------
-    def create_zone(self, name: str, prompt: str, x: int, y: int, w: int, h: int, alert_threshold: float) -> int:
+    def create_zone(
+        self, name: str, prompt: str, x: int, y: int, w: int, h: int, alert_threshold: float, direction: str = "up"
+    ) -> int:
         cur = self._execute(
-            "INSERT INTO zones (name, prompt, x, y, w, h, alert_threshold, created_at) VALUES (?,?,?,?,?,?,?,?)",
-            (name, prompt, x, y, w, h, alert_threshold, now_iso()),
+            "INSERT INTO zones (name, prompt, x, y, w, h, alert_threshold, direction, created_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?)",
+            (name, prompt, x, y, w, h, alert_threshold, direction, now_iso()),
         )
         return int(cur.lastrowid)
 

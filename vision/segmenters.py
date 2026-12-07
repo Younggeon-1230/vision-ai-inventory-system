@@ -42,9 +42,17 @@ class BackgroundSegmenter:
         self.color_threshold = color_threshold
         self._bg_lab: dict[int, np.ndarray] = {}
 
-    def calibrate(self, zone_id: int, frame_bgr: np.ndarray, roi: Roi, band_ratio: float = 0.12) -> None:
+    def calibrate(
+        self, zone_id: int, frame_bgr: np.ndarray, roi: Roi, band_ratio: float = 0.12, direction: str = "up"
+    ) -> None:
+        """비어 있는 쪽 띠의 색을 배경으로 기억한다 (쌓기: 위쪽, 꽂기: 채워지는 반대편 끝)."""
         crop = roi.crop(frame_bgr)
-        band = crop[: max(2, int(roi.h * band_ratio))]
+        if direction == "right":
+            band = crop[:, -max(2, int(roi.w * band_ratio)) :]
+        elif direction == "left":
+            band = crop[:, : max(2, int(roi.w * band_ratio))]
+        else:
+            band = crop[: max(2, int(roi.h * band_ratio))]
         lab = cv2.cvtColor(band, cv2.COLOR_BGR2LAB).reshape(-1, 3).astype(np.float32)
         self._bg_lab[zone_id] = np.median(lab, axis=0)
 
@@ -58,9 +66,11 @@ class BackgroundSegmenter:
         bg = self._bg_lab.get(zone_id)
         return None if bg is None else [float(v) for v in bg]
 
-    def segment(self, frame_bgr: np.ndarray, roi: Roi, prompt: str, zone_id: int = 0) -> SegmentResult:
+    def segment(
+        self, frame_bgr: np.ndarray, roi: Roi, prompt: str, zone_id: int = 0, direction: str = "up"
+    ) -> SegmentResult:
         if zone_id not in self._bg_lab:
-            self.calibrate(zone_id, frame_bgr, roi)
+            self.calibrate(zone_id, frame_bgr, roi, direction=direction)
         crop = roi.crop(frame_bgr)
         lab = cv2.cvtColor(cv2.GaussianBlur(crop, (5, 5), 0), cv2.COLOR_BGR2LAB).astype(np.float32)
         dist = np.linalg.norm(lab - self._bg_lab[zone_id], axis=2)
@@ -131,7 +141,9 @@ class Sam3Segmenter:
 
         return torch.autocast("cuda", dtype=sam3_autocast_dtype())
 
-    def segment(self, frame_bgr: np.ndarray, roi: Roi, prompt: str, zone_id: int = 0) -> SegmentResult:
+    def segment(
+        self, frame_bgr: np.ndarray, roi: Roi, prompt: str, zone_id: int = 0, direction: str = "up"
+    ) -> SegmentResult:
         from PIL import Image
 
         self.load()

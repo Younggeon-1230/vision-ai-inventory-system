@@ -12,13 +12,20 @@
   const CAPTURE_MAX_WIDTH = 1280; // 전송 이미지 최대 폭 (작을수록 전송·처리가 빠름)
   const ZONE_COLORS = ["#2B5C8A", "#2F7D6D", "#6A4C93", "#B5651D", "#3B7EA1", "#8E3B5E"];
   const AMBER = "#C27C0E";
+  // direction: up = 쌓기(아래→위), right = 꽂기(왼쪽부터), left = 꽂기(오른쪽부터)
   const PRESETS = [
-    { name: "A4 용지", prompt: "book" },
-    { name: "복사용지 박스", prompt: "box" },
-    { name: "종이컵", prompt: "paper cup" },
-    { name: "노트", prompt: "notebook" },
-    { name: "파일철", prompt: "binder" },
+    { name: "A4 용지", prompt: "book", direction: "up" },
+    { name: "복사용지 박스", prompt: "box", direction: "up" },
+    { name: "종이컵", prompt: "paper cup", direction: "up" },
+    { name: "노트", prompt: "notebook", direction: "up" },
+    { name: "파일철", prompt: "binder", direction: "right" },
   ];
+  const DIR_TEXT = { up: "쌓기 ↑", right: "꽂기 →", left: "꽂기 ←" };
+  const DIR_HINT = {
+    up: "재고가 쌓이는 영역을 드래그하세요. 아래쪽 경계 = 0%, 위쪽 경계 = 100%",
+    right: "물건을 세워 꽂는 영역을 드래그하세요. 왼쪽 끝 = 0%, 오른쪽 끝 = 100%",
+    left: "물건을 세워 꽂는 영역을 드래그하세요. 오른쪽 끝 = 0%, 왼쪽 끝 = 100%",
+  };
 
   let source = null; // "camera" | "video"(녹화 파일) | "image"
   let stream = null;
@@ -209,12 +216,12 @@
 
   // ------------------------------------------------------------ zone add
   function renderPresets() {
-    $("presets").innerHTML = PRESETS.map((p, i) => `<button type="button" class="preset" data-i="${i}">${p.name} · ${p.prompt}</button>`).join("");
+    $("presets").innerHTML = PRESETS.map((p, i) => `<button type="button" class="preset" data-i="${i}">${p.name} · ${p.prompt}${p.direction === "up" ? "" : " · 꽂기"}</button>`).join("");
   }
 
   function suggestName() {
     const used = new Set((status?.zones || []).map((z) => z.name));
-    return PRESETS.find((p) => !used.has(p.name)) || { name: `품목 ${used.size + 1}`, prompt: "box" };
+    return PRESETS.find((p) => !used.has(p.name)) || { name: `품목 ${used.size + 1}`, prompt: "box", direction: "up" };
   }
 
   function setZoneMode(on, relocate = null) {
@@ -234,6 +241,7 @@
       const s = suggestName();
       $("inName").value = s.name;
       $("inPrompt").value = s.prompt;
+      $("inDirection").value = s.direction;
       markPreset();
     }
   }
@@ -241,8 +249,9 @@
   function markPreset() {
     document.querySelectorAll(".preset").forEach((b) => {
       const p = PRESETS[b.dataset.i];
-      b.classList.toggle("on", p.name === $("inName").value && p.prompt === $("inPrompt").value);
+      b.classList.toggle("on", p.name === $("inName").value && p.prompt === $("inPrompt").value && p.direction === $("inDirection").value);
     });
+    $("zfHint").textContent = DIR_HINT[$("inDirection").value];
   }
 
   $("presets").addEventListener("click", (e) => {
@@ -251,10 +260,12 @@
     const p = PRESETS[b.dataset.i];
     $("inName").value = p.name;
     $("inPrompt").value = p.prompt;
+    $("inDirection").value = p.direction;
     markPreset();
   });
   $("inName").addEventListener("input", markPreset);
   $("inPrompt").addEventListener("input", markPreset);
+  $("inDirection").addEventListener("change", markPreset);
   $("zoneForm").addEventListener("submit", (e) => e.preventDefault());
   $("zfCancel").addEventListener("click", () => setZoneMode(false));
   $("relocateCancel").addEventListener("click", () => setZoneMode(false));
@@ -302,6 +313,7 @@
     const body = {
       name: $("inName").value.trim(), prompt: $("inPrompt").value.trim(),
       alert_threshold: Number($("inThreshold").value),
+      direction: $("inDirection").value,
       ...rect,
     };
     setMessage(`'${body.name}' 구역 저장 후 초기 실사 중...`);
@@ -346,21 +358,34 @@
         const [sx, sy] = toScreen(z.x, z.y, box);
         const sw = z.w * box.scale, sh = z.h * box.scale;
 
-        // 재고가 찬 부분
-        if (z.top_y != null) {
+        const dir = z.direction || "up";
+        // 재고가 찬 부분 + 재고 끝선 (쌓기: 가로선, 꽂기: 세로선)
+        ctx.fillStyle = hexA(color, 0.2);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 3;
+        if (dir === "up" && z.top_y != null) {
           const [, ly] = toScreen(0, z.top_y, box);
-          ctx.fillStyle = hexA(color, 0.2);
           ctx.fillRect(sx, ly, sw, sy + sh - ly);
-          ctx.strokeStyle = color;
-          ctx.lineWidth = 3;
           ctx.beginPath(); ctx.moveTo(sx, ly); ctx.lineTo(sx + sw, ly); ctx.stroke();
+        } else if (dir !== "up" && z.edge_x != null) {
+          const [ex] = toScreen(z.edge_x, 0, box);
+          if (dir === "right") ctx.fillRect(sx, sy, ex - sx, sh);
+          else ctx.fillRect(ex, sy, sx + sw - ex, sh);
+          ctx.beginPath(); ctx.moveTo(ex, sy); ctx.lineTo(ex, sy + sh); ctx.stroke();
         }
         // 알림 기준선
-        const ty = sy + sh * (1 - z.alert_threshold / 100);
         ctx.setLineDash([6, 5]);
         ctx.strokeStyle = AMBER;
         ctx.lineWidth = 1.5;
-        ctx.beginPath(); ctx.moveTo(sx, ty); ctx.lineTo(sx + sw, ty); ctx.stroke();
+        ctx.beginPath();
+        if (dir === "up") {
+          const ty = sy + sh * (1 - z.alert_threshold / 100);
+          ctx.moveTo(sx, ty); ctx.lineTo(sx + sw, ty);
+        } else {
+          const tx = dir === "right" ? sx + sw * (z.alert_threshold / 100) : sx + sw * (1 - z.alert_threshold / 100);
+          ctx.moveTo(tx, sy); ctx.lineTo(tx, sy + sh);
+        }
+        ctx.stroke();
 
         // 구역 테두리 (움직임 중이면 점선이 흐른다)
         if (z.state === "moving") {
@@ -376,7 +401,14 @@
         ctx.lineDashOffset = 0;
 
         // 실사 중: 스캔 라인
-        if (z.state === "measuring") {
+        if (z.state === "measuring" && dir !== "up") {
+          const t = (now / 900) % 1;
+          const x = dir === "right" ? sx + sw * t : sx + sw * (1 - t);
+          ctx.fillStyle = hexA("#9CC3E6", 0.35);
+          ctx.fillRect(dir === "right" ? Math.max(sx, x - 24) : x, sy, Math.min(24, dir === "right" ? x - sx : sx + sw - x), sh);
+          ctx.fillStyle = "#CFE3F5";
+          ctx.fillRect(x - 1, sy, 2, sh);
+        } else if (z.state === "measuring") {
           const t = (now / 900) % 1;
           const y = sy + sh * t;
           const g = ctx.createLinearGradient(0, y - 24, 0, y);
@@ -389,7 +421,7 @@
         }
 
         // 라벨
-        const label = `${z.name}  ${pct(z.level)}%`;
+        const label = `${z.name}  ${pct(z.level)}%  ${dir === "up" ? "↑" : dir === "right" ? "→" : "←"}`;
         ctx.font = "700 14px Pretendard, 'Noto Sans KR', sans-serif";
         const tw = ctx.measureText(label).width + 18;
         const ly = sy - 30 < 0 ? sy + 4 : sy - 30;
@@ -515,7 +547,7 @@
     card.style.setProperty("--zc", color);
     card.classList.toggle("low", z.alert_active);
     card.querySelector(".zc-name").textContent = z.name;
-    card.querySelector(".zc-prompt").textContent = `"${z.prompt}"`;
+    card.querySelector(".zc-prompt").textContent = `"${z.prompt}" · ${DIR_TEXT[z.direction || "up"]}`;
     const pill = card.querySelector(".zc-pill");
     const [pillText, pillCls] = z.state === "measuring" ? ["실사 중", "measuring"] : z.state === "moving" ? ["움직임 감지", "moving"]
       : z.alert_active ? ["재고 부족", "low"] : z.level == null ? ["대기", "moving"] : ["정상", ""];

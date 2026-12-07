@@ -154,6 +154,7 @@ def create_app(config: dict | None = None) -> Flask:
                 w=int(body["w"]),
                 h=int(body["h"]),
                 alert_threshold=parse_threshold(body.get("alert_threshold", 35)),
+                direction=(body.get("direction") or "up").strip(),
             )
         except KeyError as exc:
             return error(f"{exc.args[0]} 값이 필요합니다.")

@@ -51,3 +51,19 @@ def two_stacks(left_px: int, right_px: int, hand_x: int | None = None) -> np.nda
     if hand_x is not None:
         img[60:200, hand_x:hand_x + 70] = (120, 160, 210)
     return img
+
+
+# 세워 꽂은 파일철 (왼쪽부터 꽂음). 구역 폭 400px = 100%
+SHELF_ROI = dict(x=100, y=120, w=400, h=280)
+BINDER_W = 40  # 파일철 하나 = 구역 폭의 10%
+
+
+def binders(count: int, hand_x: int | None = None) -> np.ndarray:
+    img = np.full((FRAME_H, FRAME_W, 3), (225, 228, 230), np.uint8)
+    img[TABLE_Y:] = (90, 120, 150)  # 선반 면
+    for i in range(count):
+        x0 = SHELF_ROI["x"] + i * BINDER_W
+        img[150:TABLE_Y, x0 : x0 + BINDER_W - 3] = BOOK_COLORS[i % len(BOOK_COLORS)]
+    if hand_x is not None:
+        img[60:200, hand_x:hand_x + 70] = (120, 160, 210)
+    return img

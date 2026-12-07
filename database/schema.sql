@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS zones (
     w               INTEGER NOT NULL,
     h               INTEGER NOT NULL,
     alert_threshold REAL    NOT NULL DEFAULT 35,  -- 이 값(%) 미만이면 알림
+    direction       TEXT    NOT NULL DEFAULT 'up', -- 측정 방향: up(쌓기) / right·left(꽂기)
     bg_lab          TEXT,                       -- 배경 기준색 (background 세그멘터용, JSON)
     active          INTEGER NOT NULL DEFAULT 1,
     created_at      TEXT    NOT NULL

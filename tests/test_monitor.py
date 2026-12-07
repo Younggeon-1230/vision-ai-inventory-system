@@ -159,3 +159,25 @@ def test_relocate_zone_after_camera_moved(monitor):
     assert len(m.repo.measurements(zid)) == 2  # 초기 실사 + 재설정 후 실사
 
     assert m.remove_all_zones() == 1 and m.status()["zones"] == []
+
+
+def test_standing_binders_zone(monitor):
+    from .synthetic import SHELF_ROI, binders
+
+    m = monitor
+    feed(m, binders(7))
+    zone = m.add_zone("파일철", "binder", **SHELF_ROI, alert_threshold=35, direction="right")
+    zid = zone["id"]
+    assert zone["direction"] == "right" and zone["level"] == pytest.approx(70.0, abs=2)
+    assert zone["edge_x"] == pytest.approx(SHELF_ROI["x"] + 280, abs=8)
+
+    # 파일철 5개를 빼 간다 → 반출 + 부족 알림
+    for x in range(120, 420, 60):
+        feed(m, binders(5, hand_x=x))
+    feed(m, binders(2), 6)
+    z = m.get_zone(zid)
+    assert z.level == pytest.approx(20.0, abs=2)
+    assert "decrease" in kinds(m, zid) and z.alert_active
+
+    with pytest.raises(ValueError):
+        m.add_zone("이상한 방향", "box", **ROI_RIGHT, alert_threshold=35, direction="down")

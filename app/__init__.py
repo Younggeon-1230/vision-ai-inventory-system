@@ -16,7 +16,7 @@ from flask import Flask, abort, jsonify, render_template, request, send_from_dir
 from database.repository import Repository
 from vision.segmenters import BackgroundSegmenter, create_segmenter
 
-from .monitor import MonitorSettings, ZoneMonitor
+from .monitor import ZoneMonitor, settings_from_env
 
 log = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parent.parent
@@ -47,7 +47,7 @@ def create_app(config: dict | None = None) -> Flask:
 
     repo = Repository(data_dir / "inventory.db")
     holder = SegmenterHolder(kind, fallback)
-    monitor = ZoneMonitor(repo, holder.segmenter, snapshot_dir, config.get("SETTINGS") or MonitorSettings())
+    monitor = ZoneMonitor(repo, holder.segmenter, snapshot_dir, config.get("SETTINGS") or settings_from_env())
     app.extensions["monitor"] = monitor
     app.extensions["repo"] = repo
 

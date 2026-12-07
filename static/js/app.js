@@ -7,8 +7,9 @@
 
   const $ = (id) => document.getElementById(id);
   const video = $("video"), still = $("still"), overlay = $("overlay"), ctx = overlay.getContext("2d");
-  const FRAME_INTERVAL_MS = 150; // 약 6~7 FPS 전송
-  const STATUS_INTERVAL_MS = 500;
+  const FRAME_INTERVAL_MS = 100; // 약 10 FPS 전송
+  const STATUS_INTERVAL_MS = 250;
+  const CAPTURE_MAX_WIDTH = 1280; // 전송 이미지 최대 폭 (작을수록 전송·처리가 빠름)
 
   let source = null; // "camera" | "image"
   let stream = null;
@@ -32,8 +33,16 @@
     return data;
   }
 
+  // 서버로 보내는 프레임 크기 (구역·선 좌표는 이 크기 기준)
+  function captureSize() {
+    const vw = video.videoWidth, vh = video.videoHeight;
+    if (!vw || !vh) return [0, 0];
+    const scale = Math.min(1, CAPTURE_MAX_WIDTH / vw);
+    return [Math.round(vw * scale), Math.round(vh * scale)];
+  }
+
   function mediaSize() {
-    if (source === "camera") return [video.videoWidth, video.videoHeight];
+    if (source === "camera") return captureSize();
     if (source === "image") return [still.naturalWidth, still.naturalHeight];
     return [0, 0];
   }
@@ -98,9 +107,8 @@
       const started = performance.now();
       if (!sending && video.videoWidth) {
         sending = true;
-        captureCanvas.width = video.videoWidth;
-        captureCanvas.height = video.videoHeight;
-        captureCanvas.getContext("2d").drawImage(video, 0, 0);
+        [captureCanvas.width, captureCanvas.height] = captureSize();
+        captureCanvas.getContext("2d").drawImage(video, 0, 0, captureCanvas.width, captureCanvas.height);
         const blob = await new Promise((r) => captureCanvas.toBlob(r, "image/jpeg", 0.75));
         fetch("/frame", { method: "POST", headers: { "Content-Type": "image/jpeg" }, body: blob })
           .catch(() => {})

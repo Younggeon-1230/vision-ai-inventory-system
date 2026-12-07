@@ -34,10 +34,22 @@ log = logging.getLogger(__name__)
 @dataclass
 class MonitorSettings:
     motion_threshold: float = 1.0  # 이 값보다 크면 움직임으로 본다 (축소 해상도 px)
-    still_frames: int = 6  # 이만큼 연속으로 잠잠하면 안정으로 본다
+    still_frames: int = 4  # 이만큼 연속으로 잠잠하면 안정으로 본다 (약 0.1초 간격 → 0.4초)
     moving_frames: int = 2  # 이만큼 연속으로 움직여야 움직임 시작으로 본다
     change_tolerance: float = 3.0  # 이 값(%p) 이하의 변화는 "변화 없음"으로 본다
     restart_warmup_frames: int = 10  # 재시작 후 자동 비교 실사까지 기다릴 프레임 수
+
+
+def settings_from_env() -> MonitorSettings:
+    """환경변수로 감도를 조절한다. 예: VISION_STILL_FRAMES=3"""
+    import os
+
+    s = MonitorSettings()
+    if os.environ.get("VISION_STILL_FRAMES"):
+        s.still_frames = max(1, int(os.environ["VISION_STILL_FRAMES"]))
+    if os.environ.get("VISION_MOVING_FRAMES"):
+        s.moving_frames = max(1, int(os.environ["VISION_MOVING_FRAMES"]))
+    return s
 
 
 def alert_message(name: str, threshold: float) -> str:

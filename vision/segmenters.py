@@ -78,8 +78,9 @@ class Sam3Segmenter:
     구역을 약간 넓혀 잘라낸 이미지에 SAM 3를 실행하고, 점수가 기준 이상인
     모든 인스턴스 마스크를 합쳐 구역 크기로 돌려준다. 모델은 처음 쓸 때 한 번만 읽는다.
     공식 README의 ``build_sam3_image_model``/``Sam3Processor`` API만 사용한다.
-    공식 예제 노트북처럼 bfloat16 autocast 안에서 실행한다
+    공식 예제 노트북처럼 autocast 안에서 실행한다
     (autocast 없이 실행하면 "mat1 and mat2 must have the same dtype" 오류가 난다).
+    정밀도는 GPU 세대에 따라 고른다 (``sam3_autocast_dtype`` 참고).
     """
 
     name = "sam3"
@@ -107,7 +108,7 @@ class Sam3Segmenter:
 
                 torch.backends.cuda.matmul.allow_tf32 = True
                 torch.backends.cudnn.allow_tf32 = True
-                log.info("SAM 3 모델을 불러오는 중...")
+                log.info("SAM 3 모델을 불러오는 중... (autocast %s)", sam3_autocast_dtype())
                 with self._autocast():
                     model = build_sam3_image_model()
                     self._processor = Sam3Processor(model)
@@ -121,7 +122,7 @@ class Sam3Segmenter:
     def _autocast():
         import torch
 
-        return torch.autocast("cuda", dtype=torch.bfloat16)
+        return torch.autocast("cuda", dtype=sam3_autocast_dtype())
 
     def segment(self, frame_bgr: np.ndarray, roi: Roi, prompt: str, zone_id: int = 0) -> SegmentResult:
         from PIL import Image
@@ -158,6 +159,28 @@ class Sam3Segmenter:
             instances=int(keep.sum()),
             scores=[round(float(s), 3) for s in scores],
         )
+
+
+def sam3_autocast_dtype():
+    """SAM 3 autocast 정밀도를 고른다.
+
+    - Ampere(8.x) 이상: bfloat16 (공식 예제와 같음)
+    - Turing(7.x) 이하, 예: 학교 RTX 2080 SUPER: float16
+      Turing은 bf16 연산 장치가 없고, bf16에서는 메모리 절약형 attention 커널을 못 써서
+      느린 기본(math) 커널로 떨어진다. fp16이면 텐서 코어와 메모리 절약형 커널을 쓸 수 있다.
+    - 환경변수 SAM3_DTYPE=bfloat16|float16 으로 강제할 수 있다.
+    """
+    import os
+
+    import torch
+
+    forced = os.environ.get("SAM3_DTYPE", "").strip().lower()
+    if forced in ("bfloat16", "bf16"):
+        return torch.bfloat16
+    if forced in ("float16", "fp16", "half"):
+        return torch.float16
+    major, _ = torch.cuda.get_device_capability(0)
+    return torch.bfloat16 if major >= 8 else torch.float16
 
 
 def _to_numpy(value):

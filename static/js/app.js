@@ -20,7 +20,7 @@
     { name: "파일철", prompt: "binder" },
   ];
 
-  let source = null; // "camera" | "image"
+  let source = null; // "camera" | "video"(녹화 파일) | "image"
   let stream = null;
   let sending = false;
   let drawing = false, dragStart = null, dragRect = null, zoneMode = false;
@@ -68,7 +68,7 @@
   }
 
   function mediaSize() {
-    if (source === "camera") return captureSize();
+    if (source === "camera" || source === "video") return captureSize();
     if (source === "image") return [still.naturalWidth, still.naturalHeight];
     return [0, 0];
   }
@@ -92,11 +92,14 @@
     $("btnZone").disabled = !hasMedia || zones.length >= (status?.max_zones || 6);
     $("btnMeasure").disabled = !(hasMedia && zones.length);
     $("stagePlaceholder").classList.toggle("hidden", hasMedia);
-    $("liveTag").classList.toggle("hidden", source !== "camera");
+    $("liveTag").classList.toggle("hidden", source !== "camera" && source !== "video");
+    $("liveTag").lastChild.textContent = source === "video" ? "VIDEO" : "LIVE";
+    $("videoControls").classList.toggle("hidden", source !== "video");
   }
 
   // ------------------------------------------------------------ camera
   async function startCamera() {
+    if (source) stopCamera();
     try {
       stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
     } catch (err) {
@@ -120,6 +123,7 @@
     stream = null;
     source = null;
     video.srcObject = null;
+    if (video.src) { video.pause(); URL.revokeObjectURL(video.src); video.removeAttribute("src"); video.load(); }
     $("btnCamera").textContent = "카메라 켜기";
     $("btnCamera").classList.add("primary");
     setZoneMode(false);
@@ -127,7 +131,7 @@
   }
 
   async function sendLoop() {
-    while (source === "camera") {
+    while (source === "camera" || source === "video") {
       const started = performance.now();
       if (!sending && video.videoWidth) {
         sending = true;
@@ -145,7 +149,7 @@
 
   // ------------------------------------------------------------ upload
   async function uploadImage(file) {
-    if (source === "camera") stopCamera();
+    if (source === "camera" || source === "video") stopCamera();
     still.src = URL.createObjectURL(file);
     await still.decode();
     source = "image";
@@ -161,6 +165,46 @@
       setMessage(err.message, true);
     }
   }
+
+  // ------------------------------------------------------------ video file (녹화 영상으로 시연)
+  // 휴대폰으로 찍은 영상을 웹캠 대신 재생한다. 재생 중인 화면을 웹캠과 똑같이 서버로 보낸다.
+  // 첫 화면에서 멈춘 상태로 불러오므로, 구역을 먼저 지정한 뒤 [재생]을 누르면 된다.
+  async function loadVideo(file) {
+    if (source) stopCamera();
+    video.srcObject = null;
+    video.src = URL.createObjectURL(file);
+    video.loop = false;
+    try {
+      await new Promise((ok, fail) => { video.onloadeddata = ok; video.onerror = () => fail(new Error("이 브라우저에서 재생할 수 없는 형식입니다 (H.264 MP4로 변환하세요)")); });
+    } catch (err) { setMessage(err.message, true); return; }
+    video.pause();
+    video.currentTime = 0;
+    source = "video";
+    still.classList.add("hidden");
+    video.classList.remove("hidden");
+    $("btnCamera").textContent = "카메라 켜기";
+    $("btnCamera").classList.add("primary");
+    updatePlayButton();
+    updateButtons();
+    setMessage(`동영상 불러옴 · ${file.name} · ${(status?.zones || []).length ? "[재생]을 누르세요" : "구역을 먼저 지정한 뒤 [재생]을 누르세요"}`);
+    sendLoop();
+  }
+
+  function updatePlayButton() {
+    $("btnPlay").textContent = video.paused ? "▶ 재생" : "❚❚ 일시정지";
+  }
+
+  $("videoInput").addEventListener("change", (e) => { if (e.target.files[0]) loadVideo(e.target.files[0]); e.target.value = ""; });
+  $("btnPlay").addEventListener("click", () => (video.paused ? video.play() : video.pause()));
+  $("btnRewind").addEventListener("click", () => { video.pause(); video.currentTime = 0; });
+  video.addEventListener("play", updatePlayButton);
+  video.addEventListener("pause", updatePlayButton);
+  video.addEventListener("ended", () => { updatePlayButton(); if (source === "video") setMessage("동영상 재생이 끝났습니다."); });
+  video.addEventListener("timeupdate", () => {
+    if (source !== "video" || !video.duration) return;
+    const f = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+    $("videoTime").textContent = `${f(video.currentTime)} / ${f(video.duration)}`;
+  });
 
   // ------------------------------------------------------------ zone add
   function renderPresets() {

@@ -89,6 +89,7 @@ b { font-weight: 700; }
   color: var(--muted); cursor: pointer; font-size: 18px; line-height: 1; }
 .icon-btn:hover { background: #FBEAE4; color: var(--down); }
 .icon-btn svg { width: 16px; height: 16px; }
+.video-controls { display: inline-flex; align-items: center; gap: 6px; padding-left: 8px; margin-left: 2px; border-left: 1px solid var(--line); }
 .message { font-size: 13px; color: var(--muted); margin-left: 6px; }
 .message.error { color: var(--down); font-weight: 600; }
 

@@ -50,6 +50,12 @@
       <button id="btnZone" class="btn" disabled>+ 구역 추가</button>
       <button id="btnMeasure" class="btn" disabled>전체 실사</button>
       <label class="btn ghost">사진 업로드<input id="fileInput" type="file" accept="image/*" hidden></label>
+      <label class="btn ghost">동영상 불러오기<input id="videoInput" type="file" accept="video/*" hidden></label>
+      <span id="videoControls" class="video-controls hidden">
+        <button id="btnPlay" class="btn small">▶ 재생</button>
+        <button id="btnRewind" class="btn small" title="처음으로">⏮</button>
+        <span id="videoTime" class="meta">0:00 / 0:00</span>
+      </span>
       <span id="message" class="message"></span>
     </div>
     <div id="stage" class="stage">
@@ -58,7 +64,7 @@
       <canvas id="overlay"></canvas>
       <div id="stagePlaceholder" class="placeholder">
         <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="5" y="12" width="30" height="24" rx="4" fill="none" stroke="currentColor" stroke-width="2.5"/><path d="M35 21l9-5v16l-9-5z" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/></svg>
-        <p>카메라를 켜거나 사진을 업로드하세요</p>
+        <p>카메라를 켜거나 녹화한 동영상·사진을 불러오세요</p>
       </div>
 
       <form id="zoneForm" class="zone-form hidden" autocomplete="off">

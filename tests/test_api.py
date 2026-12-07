@@ -3,7 +3,7 @@ import pytest
 
 from app import create_app
 
-from .synthetic import ROI, scene
+from .synthetic import ROI, ROI_LEFT, ROI_RIGHT, scene, two_stacks
 
 
 def jpeg(img):
@@ -24,36 +24,52 @@ def test_index_page(client):
 
 
 def test_zone_requires_frame(client):
-    res = client.post("/api/zone", json={**ROI, "alert_threshold": 35})
+    res = client.post("/api/zones", json={**ROI, "alert_threshold": 35})
     assert res.status_code == 409
 
 
 def test_frame_zone_measure_status(client):
     assert client.post("/frame", data=jpeg(scene(200)), content_type="image/jpeg").status_code == 204
-    res = client.post("/api/zone", json={"name": "A4 용지", "prompt": "book", **ROI, "alert_threshold": 35})
+    res = client.post("/api/zones", json={"name": "A4 용지", "prompt": "book", **ROI, "alert_threshold": 35})
     assert res.status_code == 200, res.get_json()
-    assert res.get_json()["status"]["level"] == pytest.approx(66.7, abs=2)
+    zone = res.get_json()["zone"]
+    assert zone["level"] == pytest.approx(66.7, abs=2)
 
     client.post("/frame", data=jpeg(scene(90)), content_type="image/jpeg")
-    res = client.post("/api/measure")
-    assert res.get_json()["level"] == pytest.approx(30, abs=2)
+    res = client.post("/api/measure", json={"zone_id": zone["id"]})
+    assert res.get_json()["results"][0]["level"] == pytest.approx(30, abs=2)
 
     st = client.get("/api/status").get_json()
-    assert st["alert"]["active"]
-    assert st["alert"]["message"] == "A4 용지의 재고가 35% 미만입니다. 추가 보충이 필요합니다."
+    assert st["alerts"][0]["message"] == "A4 용지의 재고가 35% 미만입니다. 추가 보충이 필요합니다."
+    assert st["zones"][0]["alert_active"] and st["zones"][0]["history"]
     assert st["segmenter"]["active"] == "background"
-    assert st["history"] and st["events"]
+    assert st["events"][0]["zone_name"] == "A4 용지"
+    assert st["today"]["decrease"] == 1 and st["last_measured_at"]
 
-    snap = st["events"]  # 스냅샷 파일 제공 확인
-    image = client.get("/api/status").get_json()
-    last = client.application.extensions["repo"].last_measurement(st["zone"]["id"])
+    last = client.application.extensions["repo"].last_measurement(zone["id"])
     assert client.get(f"/snapshots/{last['image_path']}").status_code == 200
+
+
+def test_two_zones_measure_all_and_delete(client):
+    client.post("/frame", data=jpeg(two_stacks(200, 120)), content_type="image/jpeg")
+    a = client.post("/api/zones", json={"name": "A4 용지", "prompt": "book", **ROI_LEFT, "alert_threshold": 35})
+    b = client.post("/api/zones", json={"name": "종이컵", "prompt": "box", **ROI_RIGHT, "alert_threshold": 50})
+    assert a.status_code == 200 and b.status_code == 200
+    res = client.post("/api/measure", json={}).get_json()
+    assert sorted(r["name"] for r in res["results"]) == ["A4 용지", "종이컵"]
+    st = client.get("/api/status").get_json()
+    assert [al["zone_id"] for al in st["alerts"]] == [b.get_json()["zone"]["id"]]
+
+    assert client.delete(f"/api/zones/{b.get_json()['zone']['id']}").status_code == 200
+    assert len(client.get("/api/status").get_json()["zones"]) == 1
+    assert client.delete("/api/zones/9999").status_code == 404
 
 
 def test_upload_and_threshold(client):
     data = {"image": (__import__("io").BytesIO(jpeg(scene(200))), "shelf.jpg")}
     assert client.post("/api/upload", data=data, content_type="multipart/form-data").get_json()["measured"] is False
-    client.post("/api/zone", json={"name": "A4 용지", "prompt": "book", **ROI, "alert_threshold": 35})
-    res = client.post("/api/zone/threshold", json={"alert_threshold": 80})
-    assert res.get_json()["status"]["alert"]["active"]
-    assert client.post("/api/zone/threshold", json={"alert_threshold": 150}).status_code == 400
+    zid = client.post("/api/zones", json={"name": "A4 용지", "prompt": "book", **ROI, "alert_threshold": 35}).get_json()["zone"]["id"]
+    res = client.patch(f"/api/zones/{zid}", json={"alert_threshold": 80})
+    assert res.get_json()["zone"]["alert_active"]
+    assert client.patch(f"/api/zones/{zid}", json={"alert_threshold": 150}).status_code == 400
+    assert client.patch("/api/zones/9999", json={"alert_threshold": 40}).status_code == 404

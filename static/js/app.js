@@ -1,7 +1,7 @@
 // 창고 재고 실사 시스템 — 브라우저 쪽 로직
 // - 웹캠 프레임을 서버(/frame)로 보낸다 (최신 프레임 우선, 동시에 하나만 전송)
-// - 화면 위에서 드래그해 구역을 지정한다 (화면 좌표 → 원본 프레임 좌표로 변환)
-// - /api/status를 주기적으로 읽어 재고율, 알림, 이벤트를 그린다
+// - [+ 구역 추가] 후 화면을 드래그해 품목별 구역을 지정한다 (화면 좌표 → 전송 프레임 좌표)
+// - /api/status를 주기적으로 읽어 구역 카드, 알림, 실사 로그를 그린다
 (() => {
   "use strict";
 
@@ -10,14 +10,25 @@
   const FRAME_INTERVAL_MS = 100; // 약 10 FPS 전송
   const STATUS_INTERVAL_MS = 250;
   const CAPTURE_MAX_WIDTH = 1280; // 전송 이미지 최대 폭 (작을수록 전송·처리가 빠름)
+  const ZONE_COLORS = ["#2B5C8A", "#2F7D6D", "#6A4C93", "#B5651D", "#3B7EA1", "#8E3B5E"];
+  const AMBER = "#C27C0E";
+  const PRESETS = [
+    { name: "A4 용지", prompt: "book" },
+    { name: "복사용지 박스", prompt: "box" },
+    { name: "종이컵", prompt: "paper cup" },
+    { name: "노트", prompt: "notebook" },
+    { name: "파일철", prompt: "binder" },
+  ];
 
   let source = null; // "camera" | "image"
   let stream = null;
   let sending = false;
   let drawing = false, dragStart = null, dragRect = null, zoneMode = false;
   let status = null;
-  let lastAlertActive = false;
-  let inputsSynced = false;
+  let eventFilter = "all";
+  let lastEventId = null; // 새 이벤트 토스트용
+  let knownAlerts = new Set();
+  const cards = new Map(); // zone id → 카드 DOM
   const captureCanvas = document.createElement("canvas");
 
   // ------------------------------------------------------------ helpers
@@ -27,10 +38,25 @@
   }
 
   async function api(path, options = {}) {
+    if (options.json !== undefined) {
+      options.headers = { "Content-Type": "application/json" };
+      options.body = JSON.stringify(options.json);
+      delete options.json;
+    }
     const res = await fetch(path, options);
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.ok === false) throw new Error(data.error || `요청 실패 (${res.status})`);
     return data;
+  }
+
+  const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const timeOf = (iso) => (iso ? iso.slice(11, 19) : "--:--:--");
+  const pct = (v) => (v == null ? "--" : `${Math.round(v)}`);
+
+  function zoneColor(zoneId) {
+    const ids = (status?.zones || []).map((z) => z.id);
+    const i = ids.indexOf(zoneId);
+    return ZONE_COLORS[(i < 0 ? zoneId : i) % ZONE_COLORS.length];
   }
 
   // 서버로 보내는 프레임 크기 (구역·선 좌표는 이 크기 기준)
@@ -60,23 +86,19 @@
   const toFrame = (px, py, box) => [(px - box.x) / box.scale, (py - box.y) / box.scale];
   const toScreen = (fx, fy, box) => [box.x + fx * box.scale, box.y + fy * box.scale];
 
-  // 카메라 화면 틀을 영상(사진) 비율에 맞춘다 → 위아래 빈 여백이 생기지 않게
-  function fitStage() {
-    const [w, h] = mediaSize();
-    if (w && h) $("stage").style.aspectRatio = `${w} / ${h}`;
-  }
-
   function updateButtons() {
     const hasMedia = !!source;
-    $("btnZone").disabled = !hasMedia;
-    $("btnMeasure").disabled = !(hasMedia && status && status.zone);
+    const zones = status?.zones || [];
+    $("btnZone").disabled = !hasMedia || zones.length >= (status?.max_zones || 6);
+    $("btnMeasure").disabled = !(hasMedia && zones.length);
     $("stagePlaceholder").classList.toggle("hidden", hasMedia);
+    $("liveTag").classList.toggle("hidden", source !== "camera");
   }
 
   // ------------------------------------------------------------ camera
   async function startCamera() {
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 }, audio: false });
+      stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
     } catch (err) {
       setMessage(`카메라를 열 수 없습니다: ${err.message}`, true);
       return;
@@ -84,12 +106,12 @@
     video.srcObject = stream;
     await video.play();
     source = "camera";
-    fitStage();
     still.classList.add("hidden");
     video.classList.remove("hidden");
     $("btnCamera").textContent = "카메라 끄기";
+    $("btnCamera").classList.remove("primary");
     updateButtons();
-    setMessage("카메라가 켜졌습니다. [구역 지정]을 눌러 재고 영역을 드래그하세요.");
+    setMessage((status?.zones || []).length ? "카메라 연결됨 · 감시를 시작합니다" : "카메라 연결됨 · [+ 구역 추가]로 품목 영역을 지정하세요");
     sendLoop();
   }
 
@@ -99,6 +121,8 @@
     source = null;
     video.srcObject = null;
     $("btnCamera").textContent = "카메라 켜기";
+    $("btnCamera").classList.add("primary");
+    setZoneMode(false);
     updateButtons();
   }
 
@@ -125,7 +149,6 @@
     still.src = URL.createObjectURL(file);
     await still.decode();
     source = "image";
-    fitStage();
     video.classList.add("hidden");
     still.classList.remove("hidden");
     updateButtons();
@@ -133,19 +156,54 @@
     form.append("image", file);
     try {
       const data = await api("/api/upload", { method: "POST", body: form });
-      setMessage(data.measured ? `사진 실사 완료: ${data.level.toFixed(0)}%` : "사진을 불러왔습니다. 구역을 지정하세요.");
+      setMessage(data.measured ? `사진 실사 완료 · ${data.results.map((r) => `${r.name} ${pct(r.level)}%`).join(", ")}` : "사진을 불러왔습니다 · 구역을 추가하세요");
     } catch (err) {
       setMessage(err.message, true);
     }
   }
 
-  // ------------------------------------------------------------ zone drag
+  // ------------------------------------------------------------ zone add
+  function renderPresets() {
+    $("presets").innerHTML = PRESETS.map((p, i) => `<button type="button" class="preset" data-i="${i}">${p.name} · ${p.prompt}</button>`).join("");
+  }
+
+  function suggestName() {
+    const used = new Set((status?.zones || []).map((z) => z.name));
+    return PRESETS.find((p) => !used.has(p.name)) || { name: `품목 ${used.size + 1}`, prompt: "box" };
+  }
+
   function setZoneMode(on) {
     zoneMode = on;
     overlay.classList.toggle("drawing", on);
     $("btnZone").classList.toggle("active", on);
-    $("dragHint").classList.toggle("hidden", !on);
+    $("zoneForm").classList.toggle("hidden", !on);
+    if (on) {
+      const s = suggestName();
+      $("inName").value = s.name;
+      $("inPrompt").value = s.prompt;
+      markPreset();
+    }
   }
+
+  function markPreset() {
+    document.querySelectorAll(".preset").forEach((b) => {
+      const p = PRESETS[b.dataset.i];
+      b.classList.toggle("on", p.name === $("inName").value && p.prompt === $("inPrompt").value);
+    });
+  }
+
+  $("presets").addEventListener("click", (e) => {
+    const b = e.target.closest(".preset");
+    if (!b) return;
+    const p = PRESETS[b.dataset.i];
+    $("inName").value = p.name;
+    $("inPrompt").value = p.prompt;
+    markPreset();
+  });
+  $("inName").addEventListener("input", markPreset);
+  $("inPrompt").addEventListener("input", markPreset);
+  $("zoneForm").addEventListener("submit", (e) => e.preventDefault());
+  $("zfCancel").addEventListener("click", () => setZoneMode(false));
 
   function pointer(e) {
     const r = overlay.getBoundingClientRect();
@@ -163,7 +221,6 @@
     if (!drawing) return;
     const [x, y] = pointer(e);
     dragRect = { x: Math.min(x, dragStart[0]), y: Math.min(y, dragStart[1]), w: Math.abs(x - dragStart[0]), h: Math.abs(y - dragStart[1]) };
-    draw();
   });
   overlay.addEventListener("pointerup", async () => {
     if (!drawing) return;
@@ -173,17 +230,16 @@
     const [x1, y1] = toFrame(dragRect.x, dragRect.y, box);
     const [x2, y2] = toFrame(dragRect.x + dragRect.w, dragRect.y + dragRect.h, box);
     const body = {
-      name: $("inName").value, prompt: $("inPrompt").value,
+      name: $("inName").value.trim(), prompt: $("inPrompt").value.trim(),
       alert_threshold: Number($("inThreshold").value),
       x: Math.round(x1), y: Math.round(y1), w: Math.round(x2 - x1), h: Math.round(y2 - y1),
     };
-    setZoneMode(false);
-    setMessage("구역 저장 후 초기 실사 중...");
+    setMessage(`'${body.name}' 구역 저장 후 초기 실사 중...`);
     try {
-      const data = await api("/api/zone", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-      status = data.status;
-      setMessage(`구역 지정 완료 · 현재 재고 ${status.level?.toFixed(0) ?? "--"}%`);
-      render();
+      const data = await api("/api/zones", { method: "POST", json: body });
+      setZoneMode(false);
+      setMessage(`'${data.zone.name}' 구역 추가 · 현재 재고 ${pct(data.zone.level)}%`);
+      await refreshStatus();
     } catch (err) {
       setMessage(err.message, true);
     } finally {
@@ -191,182 +247,336 @@
     }
   });
 
-  // ------------------------------------------------------------ drawing
-  function draw() {
-    overlay.width = overlay.clientWidth;
-    overlay.height = overlay.clientHeight;
-    ctx.clearRect(0, 0, overlay.width, overlay.height);
+  // ------------------------------------------------------------ overlay drawing (매 프레임)
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function hexA(hex, a) {
+    const n = parseInt(hex.slice(1), 16);
+    return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`;
+  }
+
+  function draw(now) {
+    const W = overlay.clientWidth, H = overlay.clientHeight;
+    if (overlay.width !== W || overlay.height !== H) { overlay.width = W; overlay.height = H; }
+    ctx.clearRect(0, 0, W, H);
     const box = contentBox();
 
-    if (box && status && status.zone && status.frame_size) {
-      const z = status.zone;
-      const [sx, sy] = toScreen(z.x, z.y, box);
-      const sw = z.w * box.scale, sh = z.h * box.scale;
-      const low = status.alert && status.alert.active;
-      // 알림 기준선
-      const ty = sy + sh * (1 - z.alert_threshold / 100);
-      ctx.setLineDash([6, 5]);
-      ctx.strokeStyle = "#B7791F";
-      ctx.lineWidth = 1.5;
-      ctx.beginPath(); ctx.moveTo(sx, ty); ctx.lineTo(sx + sw, ty); ctx.stroke();
-      ctx.setLineDash([]);
-      // 구역
-      ctx.strokeStyle = "#2B5C8A";
-      ctx.lineWidth = 2.5;
-      ctx.strokeRect(sx, sy, sw, sh);
-      // 재고 윗면
-      if (status.top_y != null) {
-        const [, ly] = toScreen(0, status.top_y, box);
-        ctx.fillStyle = low ? "rgba(183,121,31,.18)" : "rgba(43,92,138,.16)";
-        ctx.fillRect(sx, ly, sw, sy + sh - ly);
-        ctx.strokeStyle = low ? "#B7791F" : "#F39C12";
-        ctx.lineWidth = 3;
-        ctx.beginPath(); ctx.moveTo(sx, ly); ctx.lineTo(sx + sw, ly); ctx.stroke();
+    if (box && status && status.frame_size) {
+      for (const z of status.zones) {
+        const color = z.alert_active ? AMBER : zoneColor(z.id);
+        const [sx, sy] = toScreen(z.x, z.y, box);
+        const sw = z.w * box.scale, sh = z.h * box.scale;
+
+        // 재고가 찬 부분
+        if (z.top_y != null) {
+          const [, ly] = toScreen(0, z.top_y, box);
+          ctx.fillStyle = hexA(color, 0.2);
+          ctx.fillRect(sx, ly, sw, sy + sh - ly);
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.moveTo(sx, ly); ctx.lineTo(sx + sw, ly); ctx.stroke();
+        }
+        // 알림 기준선
+        const ty = sy + sh * (1 - z.alert_threshold / 100);
+        ctx.setLineDash([6, 5]);
+        ctx.strokeStyle = AMBER;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.moveTo(sx, ty); ctx.lineTo(sx + sw, ty); ctx.stroke();
+
+        // 구역 테두리 (움직임 중이면 점선이 흐른다)
+        if (z.state === "moving") {
+          ctx.setLineDash([10, 6]);
+          ctx.lineDashOffset = -now / 40;
+        } else {
+          ctx.setLineDash([]);
+        }
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2.5;
+        ctx.strokeRect(sx, sy, sw, sh);
+        ctx.setLineDash([]);
+        ctx.lineDashOffset = 0;
+
+        // 실사 중: 스캔 라인
+        if (z.state === "measuring") {
+          const t = (now / 900) % 1;
+          const y = sy + sh * t;
+          const g = ctx.createLinearGradient(0, y - 24, 0, y);
+          g.addColorStop(0, hexA("#9CC3E6", 0));
+          g.addColorStop(1, hexA("#9CC3E6", 0.55));
+          ctx.fillStyle = g;
+          ctx.fillRect(sx, Math.max(sy, y - 24), sw, Math.min(24, y - sy));
+          ctx.fillStyle = "#CFE3F5";
+          ctx.fillRect(sx, y - 1, sw, 2);
+        }
+
+        // 라벨
+        const label = `${z.name}  ${pct(z.level)}%`;
+        ctx.font = "700 14px Pretendard, 'Noto Sans KR', sans-serif";
+        const tw = ctx.measureText(label).width + 18;
+        const ly = sy - 30 < 0 ? sy + 4 : sy - 30;
+        ctx.fillStyle = color;
+        roundRect(sx, ly, tw, 26, 6);
+        ctx.fill();
+        ctx.fillStyle = "#fff";
+        ctx.fillText(label, sx + 9, ly + 18);
       }
-      // 라벨
-      const label = `${z.name} ${status.level != null ? status.level.toFixed(0) + "%" : "--"}`;
-      ctx.font = "bold 15px 'Noto Sans KR', sans-serif";
-      const tw = ctx.measureText(label).width + 14;
-      ctx.fillStyle = low ? "#B7791F" : "#2B5C8A";
-      ctx.fillRect(sx, Math.max(0, sy - 26), tw, 24);
-      ctx.fillStyle = "#fff";
-      ctx.fillText(label, sx + 7, Math.max(17, sy - 9));
     }
 
     if (dragRect) {
+      ctx.fillStyle = "rgba(156,195,230,.15)";
+      ctx.fillRect(dragRect.x, dragRect.y, dragRect.w, dragRect.h);
       ctx.setLineDash([8, 6]);
-      ctx.strokeStyle = "#1F2A37";
+      ctx.strokeStyle = "#fff";
       ctx.lineWidth = 2;
       ctx.strokeRect(dragRect.x, dragRect.y, dragRect.w, dragRect.h);
       ctx.setLineDash([]);
     }
+    requestAnimationFrame(draw);
   }
 
-  const STATE_TEXT = { no_zone: "구역 없음", idle: "감시 중", moving: "움직임 감지 · 대기", measuring: "실사 중" };
-  const KIND_TEXT = { increase: "입고", decrease: "반출", alert: "알림", alert_cleared: "해제", motion: "움직임", measure: "실사", zone: "구역", restart_diff: "비교", shutdown: "종료", error: "오류", setting: "설정" };
+  // ------------------------------------------------------------ status rendering
+  const STATE_TEXT = { no_zone: "구역 없음", idle: "감시 중", moving: "움직임 감지", measuring: "실사 중" };
+  const KIND_TEXT = {
+    increase: "입고", decrease: "반출", alert: "부족", alert_cleared: "해제", motion: "움직임", measure: "실사",
+    zone: "구역", zone_removed: "삭제", restart_diff: "불일치", shutdown: "종료", error: "오류", setting: "설정",
+  };
+  const FILTERS = { all: null, flow: ["increase", "decrease", "measure", "restart_diff"], alert: ["alert", "alert_cleared", "restart_diff", "error"] };
 
   function render() {
     if (!status) return;
-    // 모델 배지
+    const zones = status.zones || [];
+
+    // 상단 배지
     const seg = status.segmenter || {};
     const segBadge = $("segBadge");
-    const segName = seg.active === "sam3" ? "SAM 3" : "배경차이(GPU 불필요)";
-    segBadge.className = "badge" + (seg.status === "loading" ? " busy" : seg.status === "fallback" || seg.status === "error" ? " warn" : "");
-    segBadge.textContent = seg.status === "loading" ? "SAM 3 불러오는 중" : seg.status === "fallback" ? "SAM 3 실패 → 배경차이" : segName;
+    segBadge.className = "chip" + (seg.status === "loading" ? " busy" : seg.status === "fallback" || seg.status === "error" ? " warn" : "");
+    segBadge.textContent = seg.status === "loading" ? "SAM 3 불러오는 중…" : seg.status === "fallback" ? "SAM 3 실패 → 배경차이" : seg.active === "sam3" ? "SAM 3" : "배경차이 모드";
     segBadge.title = seg.error || "";
+    const st = $("stateBadge");
+    st.className = "chip" + (status.state === "no_zone" ? " muted" : status.state === "idle" ? "" : " busy");
+    st.querySelector("b").textContent = STATE_TEXT[status.state] || status.state;
 
-    const stateBadge = $("stateBadge");
-    stateBadge.textContent = STATE_TEXT[status.state] || status.state;
-    stateBadge.className = "badge" + (status.state === "no_zone" ? " muted" : status.state === "idle" ? "" : " busy");
-    $("motionText").textContent = status.zone ? `변화 ${status.motion.toFixed(1)} · Optical Flow ${status.flow.toFixed(1)}px` : "";
+    // KPI
+    $("kpiZones").textContent = zones.length;
+    $("kpiZonesMax").textContent = `/ ${status.max_zones || 6}`;
+    $("kpiAlerts").textContent = status.alerts.length;
+    $("kpiAlertCard").classList.toggle("alerting", status.alerts.length > 0);
+    $("kpiIn").textContent = status.today?.increase ?? 0;
+    $("kpiOut").textContent = status.today?.decrease ?? 0;
+    $("kpiLast").textContent = status.last_measured_at ? timeOf(status.last_measured_at) : "—";
 
-    // 재고 게이지
-    const z = status.zone;
-    if (z && !inputsSynced) {
-      $("inName").value = z.name; $("inPrompt").value = z.prompt; $("inThreshold").value = z.alert_threshold;
-      inputsSynced = true;
-    }
-    const level = status.level;
-    const low = status.alert && status.alert.active;
-    $("zoneName").textContent = z ? `${z.name} · 프롬프트 "${z.prompt}"` : "";
-    $("levelText").textContent = level != null ? `${level.toFixed(0)}%` : "--%";
-    $("levelText").classList.toggle("low", !!low);
-    $("levelSub").textContent = z ? `알림 기준 ${z.alert_threshold}% 미만 · 인식 ${status.instances}개` : "구역을 지정하면 측정을 시작합니다";
-    $("lastMeasured").textContent = status.last_measured_at ? `마지막 실사 ${status.last_measured_at.slice(11)}` : "";
-    $("gaugeFill").style.height = `${level ?? 0}%`;
-    $("gaugeFill").classList.toggle("low", !!low);
-    $("gaugeLine").style.bottom = z ? `${z.alert_threshold}%` : "-10px";
+    // 움직임 수치 (가장 많이 움직인 구역)
+    const top = zones.reduce((a, z) => (!a || z.motion > a.motion ? z : a), null);
+    $("motionText").textContent = top ? `변화량 ${top.motion.toFixed(1)} · Optical Flow ${top.flow.toFixed(1)}px` : "";
 
-    // 알림 배너 (새로 뜰 때 짧은 소리)
-    $("alertBanner").classList.toggle("hidden", !low);
-    $("alertText").textContent = low ? status.alert.message : "";
-    if (low && !lastAlertActive) beep();
-    lastAlertActive = !!low;
-
-    // 이벤트
-    $("events").innerHTML = (status.events || []).map((e) =>
-      `<li><time>${e.created_at.slice(11)}</time><span class="ev-${e.kind}">[${KIND_TEXT[e.kind] || e.kind}] ${escapeHtml(e.message)}</span></li>`
-    ).join("");
-
-    renderHistory(status.history || [], z);
-    renderCompare(status.restart_compare);
-    if (status.last_error) setMessage(status.last_error, true);
+    renderZoneCards(zones);
+    renderAlerts(status.alerts);
+    renderEvents(status.events || []);
+    renderCompare(status.restart_compare || []);
     updateButtons();
-    draw();
   }
 
-  function renderHistory(points, zone) {
-    const svg = $("history");
+  function renderZoneCards(zones) {
+    const list = $("zoneList");
+    $("zoneEmpty").classList.toggle("hidden", zones.length > 0);
+    $("zonesMeta").textContent = zones.length ? `${zones.length}개 품목 · 아래 0% / 위 100%` : "";
+    const alive = new Set(zones.map((z) => z.id));
+    for (const [id, card] of cards) if (!alive.has(id)) { card.remove(); cards.delete(id); }
+
+    zones.forEach((z, i) => {
+      let card = cards.get(z.id);
+      if (!card) {
+        card = $("zoneCardTpl").content.firstElementChild.cloneNode(true);
+        card.dataset.id = z.id;
+        bindCard(card, z.id);
+        cards.set(z.id, card);
+      }
+      if (list.children[i] !== card) list.insertBefore(card, list.children[i] || null);
+      updateCard(card, z);
+    });
+  }
+
+  function bindCard(card, zoneId) {
+    card.querySelector(".zc-measure").addEventListener("click", async () => {
+      try {
+        const data = await api("/api/measure", { method: "POST", json: { zone_id: zoneId } });
+        const r = data.results[0];
+        setMessage(`${r.name} 실사 완료 · ${pct(r.level)}% (${r.elapsed_ms} ms)`);
+      } catch (err) { setMessage(err.message, true); }
+    });
+    const input = card.querySelector(".zc-thr input");
+    const apply = async () => {
+      try {
+        await api(`/api/zones/${zoneId}`, { method: "PATCH", json: { alert_threshold: Number(input.value) } });
+        setMessage(`알림 기준을 ${input.value}% 미만으로 바꿨습니다.`);
+        input.blur();
+      } catch (err) { setMessage(err.message, true); }
+    };
+    input.addEventListener("change", apply);
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") input.blur(); });
+    card.querySelector(".zc-delete").addEventListener("click", async () => {
+      const name = card.querySelector(".zc-name").textContent;
+      if (!confirm(`'${name}' 구역을 삭제할까요? 기록은 남고 감시만 멈춥니다.`)) return;
+      try {
+        await api(`/api/zones/${zoneId}`, { method: "DELETE" });
+        setMessage(`'${name}' 구역을 삭제했습니다.`);
+        await refreshStatus();
+      } catch (err) { setMessage(err.message, true); }
+    });
+  }
+
+  function updateCard(card, z) {
+    const color = zoneColor(z.id);
+    card.style.setProperty("--zc", color);
+    card.classList.toggle("low", z.alert_active);
+    card.querySelector(".zc-name").textContent = z.name;
+    card.querySelector(".zc-prompt").textContent = `"${z.prompt}"`;
+    const pill = card.querySelector(".zc-pill");
+    const [pillText, pillCls] = z.state === "measuring" ? ["실사 중", "measuring"] : z.state === "moving" ? ["움직임 감지", "moving"]
+      : z.alert_active ? ["재고 부족", "low"] : z.level == null ? ["대기", "moving"] : ["정상", ""];
+    pill.textContent = pillText;
+    pill.className = `zc-pill ${pillCls}`;
+    card.querySelector(".zc-level").textContent = `${pct(z.level)}%`;
+    card.querySelector(".zc-fill").style.width = `${Math.max(0, Math.min(100, z.level ?? 0))}%`;
+    card.querySelector(".zc-tick").style.left = `calc(${z.alert_threshold}% - 1px)`;
+    card.querySelector(".zc-meta").textContent = `인식 ${z.instances}개 · ${timeOf(z.last_measured_at)}`;
+    const input = card.querySelector(".zc-thr input");
+    if (document.activeElement !== input) input.value = z.alert_threshold;
+    renderSpark(card.querySelector(".zc-spark"), z.history || [], z, z.alert_active ? AMBER : color);
+  }
+
+  function renderSpark(svg, points, z, color) {
     if (!points.length) { svg.innerHTML = ""; return; }
     const n = points.length;
-    const xy = points.map((p, i) => `${n === 1 ? 150 : (i / (n - 1)) * 296 + 2},${68 - (p.level / 100) * 66}`).join(" ");
-    const ty = zone ? 68 - (zone.alert_threshold / 100) * 66 : -10;
+    const xs = (i) => (n === 1 ? 60 : (i / (n - 1)) * 116 + 2);
+    const ys = (v) => 32 - (v / 100) * 30;
+    const line = points.map((p, i) => `${xs(i).toFixed(1)},${ys(p.level).toFixed(1)}`).join(" ");
+    const last = points[n - 1];
     svg.innerHTML =
-      `<line x1="0" x2="300" y1="${ty}" y2="${ty}" stroke="#B7791F" stroke-dasharray="4 4" stroke-width="1"/>` +
-      `<polyline points="${xy}" fill="none" stroke="#2B5C8A" stroke-width="2"/>` +
-      `<circle cx="${xy.split(" ").pop().split(",")[0]}" cy="${xy.split(" ").pop().split(",")[1]}" r="3" fill="#2B5C8A"/>`;
+      `<polygon points="${xs(0)},33 ${line} ${xs(n - 1)},33" fill="${color}" fill-opacity=".1"/>` +
+      `<line x1="0" x2="120" y1="${ys(z.alert_threshold)}" y2="${ys(z.alert_threshold)}" stroke="${AMBER}" stroke-dasharray="3 3" stroke-width="1"/>` +
+      `<polyline points="${line}" fill="none" stroke="${color}" stroke-width="1.8" stroke-linejoin="round"/>` +
+      `<circle cx="${xs(n - 1)}" cy="${ys(last.level)}" r="2.6" fill="${color}"/>`;
   }
 
-  function renderCompare(cmp) {
-    const panel = $("comparePanel");
-    if (!cmp || !cmp.changed) { panel.classList.add("hidden"); return; }
-    panel.classList.remove("hidden");
-    const sign = cmp.diff > 0 ? "+" : "";
-    $("compareText").textContent =
-      `서버가 꺼져 있던 동안 재고가 ${cmp.before.level.toFixed(0)}% → ${cmp.after.level.toFixed(0)}% (${sign}${cmp.diff.toFixed(0)}%p) 변했습니다. 기록되지 않은 입출고가 있었는지 확인하세요.`;
-    if (cmp.before.image) $("cmpBefore").src = `/snapshots/${cmp.before.image}`;
-    if (cmp.after.image) $("cmpAfter").src = `/snapshots/${cmp.after.image}`;
-    $("cmpBeforeCap").textContent = `서버 종료 시 · ${cmp.before.at.replace("T", " ")} · ${cmp.before.level.toFixed(0)}%`;
-    $("cmpAfterCap").textContent = `재시작 후 · ${cmp.after.at.replace("T", " ")} · ${cmp.after.level.toFixed(0)}%`;
+  function renderAlerts(alerts) {
+    const html = alerts.map((a) => `<div class="stage-alert"><strong>재고 부족</strong><span>${escapeHtml(a.message)}</span></div>`).join("");
+    if ($("stageAlerts").dataset.html !== html) { $("stageAlerts").innerHTML = html; $("stageAlerts").dataset.html = html; }
+    const now = new Set(alerts.map((a) => a.zone_id));
+    if ([...now].some((id) => !knownAlerts.has(id))) beep();
+    knownAlerts = now;
   }
 
-  function escapeHtml(s) {
-    return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  function renderEvents(events) {
+    // 새 입고·반출·부족 이벤트는 카메라 화면 위 토스트로도 보여 준다
+    if (lastEventId !== null) {
+      events.filter((e) => e.id > lastEventId && ["increase", "decrease", "alert"].includes(e.kind)).reverse().forEach(toast);
+    }
+    if (events.length) lastEventId = Math.max(lastEventId ?? 0, events[0].id);
+
+    const kinds = FILTERS[eventFilter];
+    const shown = kinds ? events.filter((e) => kinds.includes(e.kind)) : events;
+    const html = shown.length ? shown.map((e) => {
+      const zone = e.zone_name ? `<span class="ev-zone"><i style="background:${zoneColor(e.zone_id)}"></i>${escapeHtml(e.zone_name)}</span>` : "";
+      return `<li class="${e.kind}"><time>${timeOf(e.created_at)}</time><span class="ev-tag ${e.kind}">${KIND_TEXT[e.kind] || e.kind}</span>` +
+        `<span class="ev-body">${zone}${escapeHtml(e.message)}</span></li>`;
+    }).join("") : `<li class="none">기록이 없습니다</li>`;
+    if ($("events").dataset.html !== html) { $("events").innerHTML = html; $("events").dataset.html = html; }
+  }
+
+  function toast(e) {
+    const el = document.createElement("div");
+    el.className = `toast ${e.kind}`;
+    el.innerHTML = `<i class="t-dot" style="background:${zoneColor(e.zone_id)}"></i><b>${KIND_TEXT[e.kind]}</b><span>${escapeHtml(e.zone_name || "")} · ${escapeHtml(e.message)}</span>`;
+    $("toasts").prepend(el);
+    setTimeout(() => el.classList.add("fade"), 3600);
+    setTimeout(() => el.remove(), 4100);
+  }
+
+  function renderCompare(items) {
+    $("compareModal").classList.toggle("hidden", !items.length);
+    if (!items.length) return;
+    const key = items.map((c) => `${c.zone_id}:${c.after.image}`).join("|");
+    if ($("compareList").dataset.key === key) return;
+    $("compareList").dataset.key = key;
+    $("compareList").innerHTML = items.map((c) => {
+      const sign = c.diff > 0 ? "+" : "";
+      return `<div class="compare-item">
+        <p class="compare-text"><b>${escapeHtml(c.name)}</b> · 서버가 꺼져 있던 동안 재고가 ${pct(c.before.level)}% → ${pct(c.after.level)}% (<b>${sign}${Math.round(c.diff)}%p</b>) 변했습니다. 기록되지 않은 입출고가 있었는지 확인하세요.</p>
+        <div class="compare-grid">
+          <figure>${c.before.image ? `<img src="/snapshots/${encodeURIComponent(c.before.image)}" alt="서버 종료 시 화면">` : ""}<figcaption>서버 종료 시 · ${c.before.at.replace("T", " ")} · ${pct(c.before.level)}%</figcaption></figure>
+          <figure>${c.after.image ? `<img src="/snapshots/${encodeURIComponent(c.after.image)}" alt="재시작 후 화면">` : ""}<figcaption>재시작 후 · ${c.after.at.replace("T", " ")} · ${pct(c.after.level)}%</figcaption></figure>
+        </div></div>`;
+    }).join("");
   }
 
   let audioCtx = null;
   function beep() {
     try {
       audioCtx = audioCtx || new AudioContext();
-      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
-      o.frequency.value = 880;
-      g.gain.setValueAtTime(0.12, audioCtx.currentTime);
-      g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.4);
-      o.connect(g).connect(audioCtx.destination);
-      o.start(); o.stop(audioCtx.currentTime + 0.4);
+      [0, 0.18].forEach((delay) => {
+        const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+        const t = audioCtx.currentTime + delay;
+        o.frequency.value = 880;
+        g.gain.setValueAtTime(0.1, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+        o.connect(g).connect(audioCtx.destination);
+        o.start(t); o.stop(t + 0.15);
+      });
     } catch (_) { /* 소리는 선택 사항 */ }
   }
 
+  async function refreshStatus() {
+    const res = await fetch("/api/status");
+    status = await res.json();
+    render();
+  }
+
   async function pollStatus() {
-    try {
-      const res = await fetch("/api/status");
-      status = await res.json();
-      render();
-    } catch (_) { /* 서버 재시작 중 */ }
+    try { await refreshStatus(); } catch (_) { /* 서버 재시작 중 */ }
     setTimeout(pollStatus, STATUS_INTERVAL_MS);
+  }
+
+  function tickClock() {
+    const d = new Date();
+    const two = (n) => String(n).padStart(2, "0");
+    $("clock").textContent = `${d.getFullYear()}.${two(d.getMonth() + 1)}.${two(d.getDate())}  ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
   }
 
   // ------------------------------------------------------------ buttons
   $("btnCamera").addEventListener("click", () => (source === "camera" ? stopCamera() : startCamera()));
   $("btnZone").addEventListener("click", () => setZoneMode(!zoneMode));
   $("btnMeasure").addEventListener("click", async () => {
-    setMessage("실사 중...");
+    setMessage("전체 구역 실사 중...");
     try {
-      const data = await api("/api/measure", { method: "POST" });
-      setMessage(`실사 완료: ${data.level.toFixed(0)}% (${data.elapsed_ms} ms)`);
+      const data = await api("/api/measure", { method: "POST", json: {} });
+      setMessage(`전체 실사 완료 · ${data.results.map((r) => `${r.name} ${pct(r.level)}%`).join(" · ")}`);
     } catch (err) { setMessage(err.message, true); }
   });
   $("fileInput").addEventListener("change", (e) => { if (e.target.files[0]) uploadImage(e.target.files[0]); e.target.value = ""; });
-  $("btnThreshold").addEventListener("click", async () => {
-    try {
-      await api("/api/zone/threshold", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ alert_threshold: Number($("inThreshold").value) }) });
-      setMessage(`알림 기준을 ${$("inThreshold").value}% 미만으로 바꿨습니다.`);
-    } catch (err) { setMessage(err.message, true); }
+  $("eventTabs").addEventListener("click", (e) => {
+    const tab = e.target.closest(".tab");
+    if (!tab) return;
+    eventFilter = tab.dataset.filter;
+    document.querySelectorAll("#eventTabs .tab").forEach((t) => t.classList.toggle("active", t === tab));
+    delete $("events").dataset.html;
+    render();
   });
-  $("btnDismiss").addEventListener("click", () => api("/api/restart-compare/dismiss", { method: "POST" }).catch(() => {}));
-  window.addEventListener("resize", draw);
-  video.addEventListener("resize", fitStage); // 카메라 해상도가 바뀔 때
+  $("btnDismiss").addEventListener("click", () => api("/api/restart-compare/dismiss", { method: "POST" }).then(refreshStatus).catch(() => {}));
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && zoneMode) setZoneMode(false); });
 
+  renderPresets();
   updateButtons();
+  tickClock();
+  setInterval(tickClock, 1000);
+  requestAnimationFrame(draw);
   pollStatus();
 })();

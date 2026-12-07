@@ -24,3 +24,30 @@ def scene(stack_px: int, hand_x: int | None = None) -> np.ndarray:
     if hand_x is not None:
         img[60:200, hand_x:hand_x + 70] = (120, 160, 210)
     return img
+
+
+# 두 품목 구역 (왼쪽 A4 용지, 오른쪽 종이컵 상자)
+ROI_LEFT = dict(x=40, y=100, w=200, h=300)
+ROI_RIGHT = dict(x=400, y=100, w=200, h=300)
+
+
+def _stack(img, x0, x1, stack_px, color_offset=0):
+    book_h = 22
+    y = TABLE_Y
+    i = color_offset
+    while y > TABLE_Y - stack_px:
+        top = max(TABLE_Y - stack_px, y - book_h)
+        img[top:y - 2, x0:x1] = BOOK_COLORS[i % len(BOOK_COLORS)]
+        img[y - 2:y, x0:x1] = (245, 245, 240)
+        y -= book_h
+        i += 1
+
+
+def two_stacks(left_px: int, right_px: int, hand_x: int | None = None) -> np.ndarray:
+    img = np.full((FRAME_H, FRAME_W, 3), (225, 228, 230), np.uint8)
+    img[TABLE_Y:] = (90, 120, 150)
+    _stack(img, 70, 210, left_px)
+    _stack(img, 430, 570, right_px, color_offset=2)
+    if hand_x is not None:
+        img[60:200, hand_x:hand_x + 70] = (120, 160, 210)
+    return img

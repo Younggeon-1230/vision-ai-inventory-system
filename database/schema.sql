@@ -1,4 +1,4 @@
--- 재고 감시 구역 (시연에서는 "A4 용지" 구역 하나)
+-- 재고 감시 구역 (품목마다 하나. 예: A4 용지, 복사용지 박스, 종이컵)
 CREATE TABLE IF NOT EXISTS zones (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     name            TEXT    NOT NULL,          -- 표시 이름 (예: A4 용지)
@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS measurements (
     zone_id     INTEGER NOT NULL REFERENCES zones(id),
     level       REAL    NOT NULL,              -- 재고율 (%)
     instances   INTEGER NOT NULL DEFAULT 0,    -- 인식된 물품 수
-    source      TEXT    NOT NULL,              -- init / auto / manual / upload / shutdown
+    source      TEXT    NOT NULL,              -- init / auto / manual / upload / restart / shutdown
     segmenter   TEXT    NOT NULL,
     image_path  TEXT,                          -- 저장된 화면 파일명
     created_at  TEXT    NOT NULL

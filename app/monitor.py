@@ -1,14 +1,15 @@
-"""재고 구역 감시 상태머신.
+"""재고 구역 감시 상태머신 (여러 구역).
 
-흐름
-----
+흐름 (구역마다 따로)
+-------------------
     대기(idle) ──움직임 감지──▶ 움직이는 중(moving) ──일정 시간 잠잠──▶ 실사(measuring)
         ▲                                                              │
-        └──────────── 재고율 갱신, 증가/감소 기록, 부족 알림 ◀──────────┘
+        └──────────── 재고율 갱신, 입고/반출 기록, 부족 알림 ◀──────────┘
 
-- 움직임은 Optical Flow로 구역 안에서만 본다 (가벼운 연산, 매 프레임).
-- 무거운 세그멘터(SAM 3)는 움직임이 멈춘 뒤에만 한 번 실행한다.
-- 손이 구역 안에서 움직이는 동안에는 측정하지 않는다.
+- 카메라 한 대의 화면에 품목별 구역을 여러 개 지정할 수 있다 (예: A4 용지, 복사용지 박스, 종이컵).
+- 움직임은 Optical Flow로 구역마다 따로 본다 (가벼운 연산, 매 프레임).
+- 무거운 세그멘터(SAM 3)는 움직임이 멈춘 구역에만 한 번 실행한다.
+- 손이 구역 안에서 움직이는 동안에는 그 구역을 측정하지 않는다.
 """
 
 from __future__ import annotations
@@ -33,11 +34,12 @@ log = logging.getLogger(__name__)
 
 @dataclass
 class MonitorSettings:
-    motion_threshold: float = 1.0  # 이 값보다 크면 움직임으로 본다 (축소 해상도 px)
+    motion_threshold: float = 1.0  # 이 값보다 크면 움직임으로 본다
     still_frames: int = 4  # 이만큼 연속으로 잠잠하면 안정으로 본다 (약 0.1초 간격 → 0.4초)
     moving_frames: int = 2  # 이만큼 연속으로 움직여야 움직임 시작으로 본다
     change_tolerance: float = 3.0  # 이 값(%p) 이하의 변화는 "변화 없음"으로 본다
     restart_warmup_frames: int = 10  # 재시작 후 자동 비교 실사까지 기다릴 프레임 수
+    max_zones: int = 6  # 한 화면에 둘 수 있는 구역 수
 
 
 def settings_from_env() -> MonitorSettings:
@@ -56,6 +58,61 @@ def alert_message(name: str, threshold: float) -> str:
     return f"{name}의 재고가 {threshold:g}% 미만입니다. 추가 보충이 필요합니다."
 
 
+class ZoneRuntime:
+    """구역 하나의 실시간 상태."""
+
+    def __init__(self, zone: dict) -> None:
+        self.zone = zone
+        self.roi = Roi(zone["x"], zone["y"], zone["w"], zone["h"])
+        self.motion = MotionDetector()
+        self.state = "idle"
+        self.level: float | None = None
+        self.top_y: int | None = None
+        self.instances = 0
+        self.alert_active = False
+        self.last_motion = 0.0
+        self.last_measured_at: str | None = None
+        self.last_error: str | None = None
+        self.moving_count = 0
+        self.still_count = 0
+        self.pending_restart: dict | None = None
+        self.frames_since_start = 0
+        self.restart_compare: dict | None = None
+
+    @property
+    def id(self) -> int:
+        return int(self.zone["id"])
+
+    @property
+    def name(self) -> str:
+        return self.zone["name"]
+
+    @property
+    def threshold(self) -> float:
+        return float(self.zone["alert_threshold"])
+
+    def reset_motion(self) -> None:
+        self.motion.reset()
+        self.moving_count = self.still_count = 0
+
+    def to_status(self) -> dict:
+        data = {k: self.zone[k] for k in ("id", "name", "prompt", "x", "y", "w", "h", "alert_threshold")}
+        data.update(
+            state=self.state,
+            level=self.level,
+            top_y=self.top_y,
+            instances=self.instances,
+            alert_active=self.alert_active,
+            alert_message=alert_message(self.name, self.threshold) if self.alert_active else None,
+            motion=round(self.last_motion, 2),
+            flow=round(self.motion.last_flow, 2),
+            last_measured_at=self.last_measured_at,
+            last_error=self.last_error,
+            pending_restart_check=bool(self.pending_restart),
+        )
+        return data
+
+
 class ZoneMonitor:
     def __init__(
         self,
@@ -69,7 +126,6 @@ class ZoneMonitor:
         self.snapshot_dir = Path(snapshot_dir)
         self.snapshot_dir.mkdir(parents=True, exist_ok=True)
         self.settings = settings or MonitorSettings()
-        self.motion = MotionDetector()
         self.session_started_at = now_iso()
 
         self._lock = threading.RLock()
@@ -77,79 +133,79 @@ class ZoneMonitor:
         self._frame: np.ndarray | None = None
         self._frame_seq = 0
         self._processed_seq = 0
+        self.zones: dict[int, ZoneRuntime] = {}
 
-        self.zone: dict | None = None
-        self.roi: Roi | None = None
-        self.state = "no_zone"
-        self.level: float | None = None
-        self.top_y: int | None = None
-        self.instances = 0
-        self.alert_active = False
-        self.last_motion = 0.0
-        self.last_measured_at: str | None = None
-        self.last_error: str | None = None
-        self._moving_count = 0
-        self._still_count = 0
-        self.restart_compare: dict | None = None
-        self._pending_restart_check: dict | None = None
-        self._frames_since_start = 0
+        self.restore_zones()
 
-        self._restore_zone()
+    # ------------------------------------------------------------------ zones
+    def restore_zones(self) -> None:
+        """DB에 저장된 구역을 다시 불러온다 (서버 재시작, 세그멘터 교체 때)."""
+        zones: dict[int, ZoneRuntime] = {}
+        for zone in self.repo.active_zones():
+            rt = ZoneRuntime(zone)
+            if zone.get("bg_lab") and hasattr(self.segmenter, "set_calibration"):
+                self.segmenter.set_calibration(rt.id, json.loads(zone["bg_lab"]))
+            prev = self.repo.last_measurement(rt.id, before=self.session_started_at)
+            if prev:
+                rt.level = prev["level"]
+                rt.alert_active = prev["level"] < rt.threshold
+                rt.pending_restart = prev
+            zones[rt.id] = rt
+        with self._lock:
+            self.zones = zones
 
-    # ------------------------------------------------------------------ zone
-    def _restore_zone(self) -> None:
-        zone = self.repo.active_zone()
-        if not zone:
-            return
-        self._apply_zone(zone)
-        if zone.get("bg_lab") and hasattr(self.segmenter, "set_calibration"):
-            self.segmenter.set_calibration(zone["id"], json.loads(zone["bg_lab"]))
-        prev = self.repo.last_measurement(zone["id"], before=self.session_started_at)
-        if prev:
-            self.level = prev["level"]
-            self.alert_active = prev["level"] < zone["alert_threshold"]
-            self._pending_restart_check = prev
+    def _zone_list(self) -> list[ZoneRuntime]:
+        with self._lock:
+            return list(self.zones.values())
 
-    def _apply_zone(self, zone: dict) -> None:
-        self.zone = zone
-        self.roi = Roi(zone["x"], zone["y"], zone["w"], zone["h"])
-        self.state = "idle"
-        self.motion.reset()
-        self._moving_count = self._still_count = 0
+    def get_zone(self, zone_id: int) -> ZoneRuntime:
+        with self._lock:
+            rt = self.zones.get(int(zone_id))
+        if rt is None:
+            raise KeyError(f"구역 {zone_id}을(를) 찾을 수 없습니다.")
+        return rt
 
-    def set_zone(self, name: str, prompt: str, x: int, y: int, w: int, h: int, alert_threshold: float) -> dict:
+    def add_zone(self, name: str, prompt: str, x: int, y: int, w: int, h: int, alert_threshold: float) -> dict:
+        if len(self.zones) >= self.settings.max_zones:
+            raise ValueError(f"구역은 최대 {self.settings.max_zones}개까지 지정할 수 있습니다.")
         frame = self.latest_frame()
         if frame is None:
             raise RuntimeError("카메라 화면이 아직 없습니다. 카메라를 켠 뒤 구역을 지정하세요.")
         roi = Roi(int(x), int(y), int(w), int(h)).clamp(frame.shape[1], frame.shape[0])
         if roi.w < 10 or roi.h < 10:
             raise ValueError("구역이 너무 작습니다. 조금 더 크게 드래그하세요.")
+        name = name.strip() or "품목"
+        if any(z.name == name for z in self._zone_list()):
+            raise ValueError(f"'{name}' 구역이 이미 있습니다. 다른 이름을 쓰세요.")
 
         zone_id = self.repo.create_zone(name, prompt, roi.x, roi.y, roi.w, roi.h, float(alert_threshold))
         if hasattr(self.segmenter, "calibrate"):
             self.segmenter.calibrate(zone_id, frame, roi)
             self.repo.save_bg_lab(zone_id, self.segmenter.get_calibration(zone_id))
+        rt = ZoneRuntime(self.repo.zone(zone_id))
         with self._lock:
-            self._apply_zone(self.repo.active_zone())
-            self.level = None
-            self.alert_active = False
-            self.restart_compare = None
-            self._pending_restart_check = None
+            self.zones[zone_id] = rt
         self.repo.add_event(
-            zone_id, "zone", f"'{name}' 구역 지정 ({roi.w}×{roi.h}px), 알림 기준 {alert_threshold:g}% 미만"
+            zone_id, "zone", f"구역 지정 ({roi.w}×{roi.h}px) · 프롬프트 \"{prompt}\" · 알림 기준 {alert_threshold:g}% 미만"
         )
-        self.measure(source="init")
-        return self.zone
+        self.measure(zone_id, source="init")
+        return rt.to_status()
 
-    def update_threshold(self, threshold: float) -> None:
-        if not self.zone:
-            raise RuntimeError("구역이 없습니다.")
-        self.repo.update_threshold(self.zone["id"], float(threshold))
+    def remove_zone(self, zone_id: int) -> None:
+        rt = self.get_zone(zone_id)
+        self.repo.deactivate_zone(rt.id)
         with self._lock:
-            self.zone = self.repo.active_zone()
-        self.repo.add_event(self.zone["id"], "setting", f"알림 기준을 {threshold:g}% 미만으로 변경")
-        if self.level is not None:
-            self._update_alert(self.level)
+            self.zones.pop(rt.id, None)
+        self.repo.add_event(rt.id, "zone_removed", "구역 삭제")
+
+    def update_threshold(self, zone_id: int, threshold: float) -> None:
+        rt = self.get_zone(zone_id)
+        self.repo.update_threshold(rt.id, float(threshold))
+        with self._lock:
+            rt.zone = self.repo.zone(rt.id)
+        self.repo.add_event(rt.id, "setting", f"알림 기준을 {threshold:g}% 미만으로 변경")
+        if rt.level is not None:
+            self._update_alert(rt, rt.level)
 
     # ----------------------------------------------------------------- frames
     def push_frame(self, frame_bgr: np.ndarray) -> None:
@@ -159,7 +215,7 @@ class ZoneMonitor:
 
     def latest_frame(self) -> np.ndarray | None:
         with self._lock:
-            return None if self._frame is None else self._frame
+            return self._frame
 
     def step(self) -> bool:
         """새 프레임이 있으면 한 번 처리한다. 처리했으면 True."""
@@ -167,126 +223,148 @@ class ZoneMonitor:
             if self._frame is None or self._frame_seq == self._processed_seq:
                 return False
             frame, self._processed_seq = self._frame, self._frame_seq
-            roi, state = self.roi, self.state
-        if roi is None or state == "measuring":
-            return True
-
-        # 서버 재시작 직후: 카메라가 안정되면(몇 프레임 뒤) 한 번 자동 실사해 종료 시점과 비교한다.
-        if self._pending_restart_check is not None:
-            self._frames_since_start += 1
-            if self._frames_since_start >= self.settings.restart_warmup_frames:
-                self.measure(source="restart")
-                return True
-
-        motion = self.motion.update(frame, roi)
         s = self.settings
-        should_measure = False
-        with self._lock:
-            self.last_motion = motion
-            if motion > s.motion_threshold:
-                self._moving_count += 1
-                self._still_count = 0
-                if self.state == "idle" and self._moving_count >= s.moving_frames:
-                    self.state = "moving"
-                    self.repo.add_event(self.zone["id"], "motion", "구역 안 움직임 감지 · 안정될 때까지 대기")
-            else:
-                self._still_count += 1
-                self._moving_count = 0
-                if self.state == "moving" and self._still_count >= s.still_frames:
-                    should_measure = True
-        if should_measure:
-            self.measure(source="auto")
+        to_measure: list[int] = []
+        restart_ids: list[int] = []
+
+        for rt in self._zone_list():
+            if rt.state == "measuring":
+                continue
+            # 서버 재시작 직후: 카메라가 안정되면(몇 프레임 뒤) 한 번 자동 실사해 종료 시점과 비교한다.
+            if rt.pending_restart is not None:
+                rt.frames_since_start += 1
+                if rt.frames_since_start >= s.restart_warmup_frames:
+                    restart_ids.append(rt.id)
+                continue
+
+            motion = rt.motion.update(frame, rt.roi)
+            with self._lock:
+                rt.last_motion = motion
+                if motion > s.motion_threshold:
+                    rt.moving_count += 1
+                    rt.still_count = 0
+                    if rt.state == "idle" and rt.moving_count >= s.moving_frames:
+                        rt.state = "moving"
+                        self.repo.add_event(rt.id, "motion", "구역 안 움직임 감지 · 안정될 때까지 대기")
+                else:
+                    rt.still_count += 1
+                    rt.moving_count = 0
+                    if rt.state == "moving" and rt.still_count >= s.still_frames:
+                        to_measure.append(rt.id)
+
+        if restart_ids:
+            self.measure(restart_ids, source="restart")
+        if to_measure:
+            self.measure(to_measure, source="auto")
         return True
 
     # ---------------------------------------------------------------- measure
-    def measure(self, source: str = "manual") -> dict:
-        if not self.zone or self.roi is None:
-            raise RuntimeError("구역이 없습니다.")
+    def measure(self, zone_ids: int | list[int] | None = None, source: str = "manual") -> list[dict]:
+        """구역을 실사한다. zone_ids가 없으면 모든 구역."""
+        if zone_ids is None:
+            targets = self._zone_list()
+        else:
+            ids = [zone_ids] if isinstance(zone_ids, int) else list(zone_ids)
+            targets = [self.get_zone(i) for i in ids]
+        if not targets:
+            raise RuntimeError("구역이 없습니다. 먼저 구역을 추가하세요.")
         frame = self.latest_frame()
         if frame is None:
             raise RuntimeError("카메라 화면이 없습니다.")
         if not self._measure_lock.acquire(blocking=False):
             raise RuntimeError("이미 실사 중입니다.")
-        prev_state = self.state
         try:
             with self._lock:
-                self.state = "measuring"
-            zone, roi = self.zone, self.roi
-            started = time.perf_counter()
-            result = self.segmenter.segment(frame, roi, zone["prompt"], zone_id=zone["id"])
-            level_res = compute_fill_level(result.mask, roi)
-            elapsed_ms = int((time.perf_counter() - started) * 1000)
-
-            image_name = self._save_snapshot(frame, roi, level_res.top_y, level_res.level, result.mask)
-            if result.instances == 0:
-                # 아무것도 못 찾은 경우: 원본 화면을 남기고 점수를 기록해 원인을 확인할 수 있게 한다.
-                raw_name = image_name.replace("m_", "raw_", 1)
-                cv2.imwrite(str(self.snapshot_dir / raw_name), frame, [cv2.IMWRITE_JPEG_QUALITY, 92])
-                best = max(result.scores) if result.scores else None
-                thr = getattr(self.segmenter, "score_threshold", None)
-                detail = f"최고 점수 {best:.2f}" if best is not None else "후보 없음"
-                if thr is not None:
-                    detail += f" / 기준 {thr:.2f}"
-                self.repo.add_event(zone["id"], "error", f"인식 0개 ({detail}) · 원본 {raw_name}")
-            before = self.level
-            after = level_res.level
-            self.repo.add_measurement(
-                zone["id"], after, result.instances, source, self.segmenter.name, image_name
-            )
-            with self._lock:
-                self.level, self.top_y, self.instances = after, level_res.top_y, result.instances
-                self.last_measured_at = now_iso()
-                self.last_error = None
-            self._record_change(before, after, source)
-            self._update_alert(after)
-            self._check_restart(after, image_name)
-            log.info("실사 완료: %.1f%% (%s, %d ms)", after, source, elapsed_ms)
-            return {"level": after, "instances": result.instances, "elapsed_ms": elapsed_ms, "image": image_name}
-        except Exception as exc:
-            with self._lock:
-                self.last_error = f"{type(exc).__name__}: {exc}"
-            self.repo.add_event(self.zone["id"], "error", f"실사 실패: {self.last_error}")
-            raise
+                for rt in targets:
+                    rt.state = "measuring"
+            results = []
+            for rt in targets:
+                try:
+                    results.append(self._measure_one(rt, frame, source))
+                except Exception as exc:
+                    with self._lock:
+                        rt.last_error = f"{type(exc).__name__}: {exc}"
+                    self.repo.add_event(rt.id, "error", f"실사 실패: {rt.last_error}")
+                    if len(targets) == 1:
+                        raise
+            return results
         finally:
             with self._lock:
-                self.state = "idle" if prev_state != "no_zone" else "idle"
-                self._moving_count = self._still_count = 0
-            self.motion.reset()
+                for rt in targets:
+                    rt.state = "idle"
+                    rt.reset_motion()
             self._measure_lock.release()
 
-    def _record_change(self, before: float | None, after: float, source: str) -> None:
-        zid, name = self.zone["id"], self.zone["name"]
+    def _measure_one(self, rt: ZoneRuntime, frame: np.ndarray, source: str) -> dict:
+        zone, roi = rt.zone, rt.roi
+        started = time.perf_counter()
+        result = self.segmenter.segment(frame, roi, zone["prompt"], zone_id=rt.id)
+        level_res = compute_fill_level(result.mask, roi)
+        elapsed_ms = int((time.perf_counter() - started) * 1000)
+
+        image_name = self._save_snapshot(frame, rt, level_res.top_y, level_res.level, result.mask)
+        if result.instances == 0:
+            # 아무것도 못 찾은 경우: 원본 화면을 남기고 점수를 기록해 원인을 확인할 수 있게 한다.
+            raw_name = image_name.replace("m_", "raw_", 1)
+            cv2.imwrite(str(self.snapshot_dir / raw_name), frame, [cv2.IMWRITE_JPEG_QUALITY, 92])
+            best = max(result.scores) if result.scores else None
+            thr = getattr(self.segmenter, "score_threshold", None)
+            detail = f"최고 점수 {best:.2f}" if best is not None else "후보 없음"
+            if thr is not None:
+                detail += f" / 기준 {thr:.2f}"
+            self.repo.add_event(rt.id, "error", f"인식 0개 ({detail}) · 원본 {raw_name}")
+
+        before, after = rt.level, level_res.level
+        self.repo.add_measurement(rt.id, after, result.instances, source, self.segmenter.name, image_name)
+        with self._lock:
+            rt.level, rt.top_y, rt.instances = after, level_res.top_y, result.instances
+            rt.last_measured_at = now_iso()
+            rt.last_error = None
+        self._record_change(rt, before, after, source)
+        self._update_alert(rt, after)
+        self._check_restart(rt, after, image_name)
+        log.info("실사 완료: %s %.1f%% (%s, %d ms)", rt.name, after, source, elapsed_ms)
+        return {
+            "zone_id": rt.id,
+            "name": rt.name,
+            "level": after,
+            "instances": result.instances,
+            "elapsed_ms": elapsed_ms,
+            "image": image_name,
+        }
+
+    def _record_change(self, rt: ZoneRuntime, before: float | None, after: float, source: str) -> None:
         if before is None:
-            self.repo.add_event(zid, "measure", f"{name} 초기 실사: 재고 {after:.0f}%", None, after)
+            self.repo.add_event(rt.id, "measure", f"초기 실사: 재고 {after:.0f}%", None, after)
             return
         if source == "restart":  # 재시작 비교는 restart_diff 이벤트로 따로 남긴다
             return
         diff = after - before
         if diff > self.settings.change_tolerance:
-            self.repo.add_event(zid, "increase", f"입고 감지: {before:.0f}% → {after:.0f}% (+{diff:.0f}%p)", before, after)
+            self.repo.add_event(rt.id, "increase", f"입고 감지: {before:.0f}% → {after:.0f}% (+{diff:.0f}%p)", before, after)
         elif diff < -self.settings.change_tolerance:
-            self.repo.add_event(zid, "decrease", f"반출 감지: {before:.0f}% → {after:.0f}% ({diff:.0f}%p)", before, after)
+            self.repo.add_event(rt.id, "decrease", f"반출 감지: {before:.0f}% → {after:.0f}% ({diff:.0f}%p)", before, after)
         elif source != "auto":
-            self.repo.add_event(zid, "measure", f"재실사: 재고 {after:.0f}% (변화 없음)", before, after)
+            self.repo.add_event(rt.id, "measure", f"재실사: 재고 {after:.0f}% (변화 없음)", before, after)
 
-    def _update_alert(self, level: float) -> None:
-        threshold = float(self.zone["alert_threshold"])
-        zid, name = self.zone["id"], self.zone["name"]
-        if level < threshold and not self.alert_active:
-            self.alert_active = True
-            self.repo.add_event(zid, "alert", alert_message(name, threshold), None, level)
-        elif level >= threshold and self.alert_active:
-            self.alert_active = False
-            self.repo.add_event(zid, "alert_cleared", f"{name} 재고 {level:.0f}% · 부족 알림 해제", None, level)
+    def _update_alert(self, rt: ZoneRuntime, level: float) -> None:
+        if level < rt.threshold and not rt.alert_active:
+            rt.alert_active = True
+            self.repo.add_event(rt.id, "alert", alert_message(rt.name, rt.threshold), None, level)
+        elif level >= rt.threshold and rt.alert_active:
+            rt.alert_active = False
+            self.repo.add_event(rt.id, "alert_cleared", f"재고 {level:.0f}% · 부족 알림 해제", None, level)
 
-    def _check_restart(self, level: float, image_name: str | None) -> None:
-        prev = self._pending_restart_check
+    def _check_restart(self, rt: ZoneRuntime, level: float, image_name: str | None) -> None:
+        prev = rt.pending_restart
         if not prev:
             return
-        self._pending_restart_check = None
+        rt.pending_restart = None
         diff = level - prev["level"]
         changed = abs(diff) > self.settings.change_tolerance
-        self.restart_compare = {
+        rt.restart_compare = {
+            "zone_id": rt.id,
+            "name": rt.name,
             "changed": changed,
             "before": {"level": prev["level"], "image": prev["image_path"], "at": prev["created_at"]},
             "after": {"level": level, "image": image_name, "at": now_iso()},
@@ -294,7 +372,7 @@ class ZoneMonitor:
         }
         if changed:
             self.repo.add_event(
-                self.zone["id"],
+                rt.id,
                 "restart_diff",
                 f"서버가 꺼져 있던 동안 재고 변화: {prev['level']:.0f}% → {level:.0f}% ({diff:+.0f}%p)",
                 prev["level"],
@@ -302,8 +380,9 @@ class ZoneMonitor:
             )
 
     def _save_snapshot(
-        self, frame: np.ndarray, roi: Roi, top_y: int | None, level: float, mask: np.ndarray | None = None
+        self, frame: np.ndarray, rt: ZoneRuntime, top_y: int | None, level: float, mask: np.ndarray | None = None
     ) -> str:
+        roi = rt.roi
         img = frame.copy()
         if mask is not None and mask.any():
             region = img[roi.y : roi.y + roi.h, roi.x : roi.x + roi.w]
@@ -314,45 +393,46 @@ class ZoneMonitor:
         if top_y is not None:
             cv2.line(img, (roi.x, top_y), (roi.x + roi.w, top_y), (0, 165, 255), 2)
         cv2.putText(img, f"{level:.0f}%", (roi.x + 6, max(20, roi.y - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (138, 92, 43), 2)
-        name = f"m_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.jpg"
+        name = f"m_{rt.id}_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.jpg"
         cv2.imwrite(str(self.snapshot_dir / name), img, [cv2.IMWRITE_JPEG_QUALITY, 85])
         return name
 
     def save_shutdown_snapshot(self) -> None:
-        """서버 종료 직전의 화면과 재고율을 기록한다 (다음 실행 때 비교용)."""
-        if not self.zone or self.roi is None or self.latest_frame() is None or self.level is None:
-            return
+        """서버 종료 직전의 화면과 재고율을 구역마다 기록한다 (다음 실행 때 비교용)."""
         frame = self.latest_frame()
-        name = self._save_snapshot(frame, self.roi, self.top_y, self.level)
-        self.repo.add_measurement(self.zone["id"], self.level, self.instances, "shutdown", self.segmenter.name, name)
-        self.repo.add_event(self.zone["id"], "shutdown", f"서버 종료 스냅샷 저장: 재고 {self.level:.0f}%")
+        if frame is None:
+            return
+        for rt in self._zone_list():
+            if rt.level is None:
+                continue
+            name = self._save_snapshot(frame, rt, rt.top_y, rt.level)
+            self.repo.add_measurement(rt.id, rt.level, rt.instances, "shutdown", self.segmenter.name, name)
+            self.repo.add_event(rt.id, "shutdown", f"서버 종료 스냅샷 저장: 재고 {rt.level:.0f}%")
 
     def dismiss_restart_compare(self) -> None:
-        self.restart_compare = None
+        for rt in self._zone_list():
+            rt.restart_compare = None
 
     # ----------------------------------------------------------------- status
+    def overall_state(self) -> str:
+        states = {rt.state for rt in self._zone_list()}
+        if not states:
+            return "no_zone"
+        for s in ("measuring", "moving"):
+            if s in states:
+                return s
+        return "idle"
+
     def status(self) -> dict:
         with self._lock:
             frame = self._frame
-            zone = self.zone
-            threshold = float(zone["alert_threshold"]) if zone else None
-            return {
-                "state": self.state,
-                "frame_size": None if frame is None else [int(frame.shape[1]), int(frame.shape[0])],
-                "zone": None
-                if not zone
-                else {k: zone[k] for k in ("id", "name", "prompt", "x", "y", "w", "h", "alert_threshold")},
-                "level": self.level,
-                "top_y": self.top_y,
-                "instances": self.instances,
-                "alert": {
-                    "active": self.alert_active,
-                    "message": alert_message(zone["name"], threshold) if zone and self.alert_active else None,
-                },
-                "motion": round(self.last_motion, 2),
-                "flow": round(self.motion.last_flow, 2),
-                "last_measured_at": self.last_measured_at,
-                "last_error": self.last_error,
-                "restart_compare": self.restart_compare,
-                "pending_restart_check": bool(self._pending_restart_check),
-            }
+            zones = [rt.to_status() for rt in self.zones.values()]
+            compares = [rt.restart_compare for rt in self.zones.values() if rt.restart_compare]
+        return {
+            "state": self.overall_state(),
+            "frame_size": None if frame is None else [int(frame.shape[1]), int(frame.shape[0])],
+            "zones": zones,
+            "alerts": [{"zone_id": z["id"], "message": z["alert_message"]} for z in zones if z["alert_active"]],
+            "restart_compare": [c for c in compares if c["changed"]],
+            "max_zones": self.settings.max_zones,
+        }

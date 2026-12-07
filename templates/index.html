@@ -3,96 +3,135 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect width=%2216%22 height=%2216%22 rx=%223%22 fill=%22%232B5C8A%22/%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect width=%2216%22 height=%2216%22 rx=%223%22 fill=%22%2316324F%22/%3E%3Crect x=%224%22 y=%229%22 width=%228%22 height=%223%22 fill=%22%23fff%22/%3E%3Crect x=%225%22 y=%225%22 width=%226%22 height=%223%22 fill=%22%239CC3E6%22/%3E%3C/svg%3E">
   <title>Vision AI 창고 재고 실사 시스템</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
 </head>
 <body>
-<header class="topbar">
-  <div>
-    <p class="eyebrow">VISION AI · WMS형 재고 실사</p>
-    <h1>창고 재고 실사 시스템</h1>
+<header class="appbar">
+  <div class="brand">
+    <svg class="logo" viewBox="0 0 40 40" aria-hidden="true">
+      <rect width="40" height="40" rx="9" fill="#fff" fill-opacity=".12"/>
+      <rect x="9" y="25" width="22" height="6" rx="1.5" fill="#fff"/>
+      <rect x="11" y="17.5" width="18" height="6" rx="1.5" fill="#9CC3E6"/>
+      <rect x="13" y="10" width="14" height="6" rx="1.5" fill="#fff" fill-opacity=".55"/>
+    </svg>
+    <div>
+      <h1>창고 재고 실사 시스템</h1>
+      <p class="sub">Vision AI · SAM 3 · Optical Flow · WMS형 재고 관리</p>
+    </div>
   </div>
-  <div class="badges">
-    <span id="segBadge" class="badge">모델 확인 중</span>
-    <span id="stateBadge" class="badge muted">구역 없음</span>
+  <div class="appbar-right">
+    <span id="segBadge" class="chip">모델 확인 중</span>
+    <span id="stateBadge" class="chip muted"><i class="dot"></i><b>구역 없음</b></span>
+    <span id="clock" class="clock">--:--:--</span>
   </div>
 </header>
 
-<div id="alertBanner" class="alert hidden" role="alert">
-  <strong>재고 부족</strong>
-  <span id="alertText"></span>
-</div>
+<section class="kpis">
+  <div class="kpi"><span class="kpi-label">감시 구역</span><span class="kpi-value"><b id="kpiZones">0</b><small id="kpiZonesMax">/ 6</small></span></div>
+  <div class="kpi" id="kpiAlertCard"><span class="kpi-label">재고 부족</span><span class="kpi-value"><b id="kpiAlerts">0</b><small>개 품목</small></span></div>
+  <div class="kpi"><span class="kpi-label">오늘 입고 · 반출</span><span class="kpi-value"><b id="kpiIn" class="up">0</b><small>건</small><b id="kpiOut" class="down sep">0</b><small>건</small></span></div>
+  <div class="kpi"><span class="kpi-label">마지막 실사</span><span class="kpi-value"><b id="kpiLast">—</b></span></div>
+</section>
 
 <main class="layout">
   <section class="panel camera-panel">
     <div class="panel-head">
-      <h2>카메라</h2>
-      <span id="motionText" class="hint"></span>
+      <div class="title-row">
+        <h2>실시간 카메라</h2>
+        <span id="liveTag" class="live hidden"><i></i>LIVE</span>
+      </div>
+      <span id="motionText" class="meta"></span>
     </div>
     <div class="toolbar">
       <button id="btnCamera" class="btn primary">카메라 켜기</button>
-      <button id="btnZone" class="btn" disabled>구역 지정</button>
-      <button id="btnMeasure" class="btn" disabled>지금 실사</button>
+      <button id="btnZone" class="btn" disabled>+ 구역 추가</button>
+      <button id="btnMeasure" class="btn" disabled>전체 실사</button>
       <label class="btn ghost">사진 업로드<input id="fileInput" type="file" accept="image/*" hidden></label>
+      <span id="message" class="message"></span>
     </div>
-    <p id="message" class="message"></p>
     <div id="stage" class="stage">
       <video id="video" autoplay playsinline muted></video>
       <img id="still" class="hidden" alt="업로드한 사진">
       <canvas id="overlay"></canvas>
       <div id="stagePlaceholder" class="placeholder">
+        <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="5" y="12" width="30" height="24" rx="4" fill="none" stroke="currentColor" stroke-width="2.5"/><path d="M35 21l9-5v16l-9-5z" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/></svg>
         <p>카메라를 켜거나 사진을 업로드하세요</p>
       </div>
-      <div id="dragHint" class="drag-hint hidden">재고가 쌓이는 영역을 드래그하세요 · 위쪽에 빈 공간을 포함해 주세요</div>
+
+      <form id="zoneForm" class="zone-form hidden" autocomplete="off">
+        <div class="zf-head"><b>새 품목 구역</b><button type="button" id="zfCancel" class="icon-btn" aria-label="닫기">×</button></div>
+        <div id="presets" class="presets"></div>
+        <div class="zf-grid">
+          <label>품목 이름<input id="inName" value="A4 용지" required></label>
+          <label>인식 프롬프트 (영어)<input id="inPrompt" value="book" required></label>
+          <label>알림 기준 (% 미만)<input id="inThreshold" type="number" min="1" max="99" value="35"></label>
+        </div>
+        <p class="zf-hint">화면에서 재고가 쌓이는 영역을 드래그하세요. 아래쪽 경계 = 0%, 위쪽 경계 = 100%</p>
+      </form>
+
+      <div id="stageAlerts" class="stage-alerts"></div>
+      <div id="toasts" class="toasts"></div>
     </div>
   </section>
 
   <aside class="side">
-    <section class="panel">
-      <div class="panel-head"><h2>재고 현황</h2><span id="zoneName" class="hint"></span></div>
-      <div class="gauge-row">
-        <div class="gauge" aria-label="재고율 막대">
-          <div id="gaugeFill" class="gauge-fill"></div>
-          <div id="gaugeLine" class="gauge-threshold"></div>
-        </div>
-        <div class="gauge-text">
-          <p id="levelText" class="level">--%</p>
-          <p id="levelSub" class="hint">구역을 지정하면 측정을 시작합니다</p>
-          <p id="lastMeasured" class="hint"></p>
+    <section class="panel zones-panel">
+      <div class="panel-head"><h2>품목 구역</h2><span id="zonesMeta" class="meta"></span></div>
+      <div id="zoneList" class="zone-list"></div>
+      <p id="zoneEmpty" class="empty">아직 구역이 없습니다. 카메라를 켠 뒤 <b>+ 구역 추가</b>로 품목별 영역을 지정하세요.</p>
+    </section>
+
+    <section class="panel events-panel">
+      <div class="panel-head">
+        <h2>실사 로그</h2>
+        <div class="tabs" id="eventTabs">
+          <button class="tab active" data-filter="all">전체</button>
+          <button class="tab" data-filter="flow">입출고</button>
+          <button class="tab" data-filter="alert">알림</button>
         </div>
       </div>
-      <svg id="history" class="history" viewBox="0 0 300 70" preserveAspectRatio="none" aria-label="재고율 변화"></svg>
-    </section>
-
-    <section class="panel">
-      <div class="panel-head"><h2>설정</h2></div>
-      <label class="field"><span>품목 이름</span><input id="inName" value="A4 용지"></label>
-      <label class="field"><span>인식 프롬프트 (영어)</span><input id="inPrompt" value="book"></label>
-      <label class="field"><span>알림 기준 (% 미만)</span>
-        <span class="inline"><input id="inThreshold" type="number" min="1" max="99" value="35"><button id="btnThreshold" class="btn small">적용</button></span>
-      </label>
-      <p class="hint">구역의 아래쪽 경계 = 0%, 위쪽 경계 = 100%</p>
-    </section>
-
-    <section class="panel">
-      <div class="panel-head"><h2>이벤트 기록</h2></div>
       <ul id="events" class="events"></ul>
     </section>
   </aside>
 </main>
 
-<section id="comparePanel" class="panel compare hidden">
-  <div class="panel-head">
-    <h2>서버 재시작 비교</h2>
-    <button id="btnDismiss" class="btn small">닫기</button>
+<div id="compareModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="compareTitle">
+  <div class="modal-card">
+    <div class="panel-head">
+      <h2 id="compareTitle">서버 재시작 비교 · 기록되지 않은 재고 변화</h2>
+      <button id="btnDismiss" class="btn small">확인</button>
+    </div>
+    <div id="compareList" class="compare-list"></div>
   </div>
-  <p id="compareText" class="compare-text"></p>
-  <div class="compare-grid">
-    <figure><img id="cmpBefore" alt="서버 종료 시 화면"><figcaption id="cmpBeforeCap"></figcaption></figure>
-    <figure><img id="cmpAfter" alt="재시작 후 화면"><figcaption id="cmpAfterCap"></figcaption></figure>
-  </div>
-</section>
+</div>
+
+<template id="zoneCardTpl">
+  <article class="zone-card">
+    <div class="zc-top">
+      <span class="zc-swatch"></span>
+      <div class="zc-title"><b class="zc-name"></b><span class="zc-prompt"></span></div>
+      <span class="zc-pill"></span>
+    </div>
+    <div class="zc-main">
+      <span class="zc-level">--%</span>
+      <svg class="zc-spark" viewBox="0 0 120 34" preserveAspectRatio="none"></svg>
+    </div>
+    <div class="zc-bar"><i class="zc-fill"></i><i class="zc-tick"></i></div>
+    <div class="zc-foot">
+      <span class="zc-meta"></span>
+      <div class="zc-actions">
+        <label class="zc-thr">기준<input type="number" min="1" max="99"><span>%</span></label>
+        <button class="btn small zc-measure">실사</button>
+        <button class="icon-btn zc-delete" aria-label="구역 삭제" title="구역 삭제">
+          <svg viewBox="0 0 16 16"><path d="M3 4h10M6 4V2.5h4V4M4.5 4l.6 9.5h5.8l.6-9.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </div>
+    </div>
+  </article>
+</template>
 
 <script src="{{ url_for('static', filename='js/app.js') }}"></script>
 </body>

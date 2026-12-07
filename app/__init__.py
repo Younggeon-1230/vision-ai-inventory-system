@@ -7,6 +7,7 @@ import logging
 import os
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 import cv2
@@ -57,7 +58,7 @@ def create_app(config: dict | None = None) -> Flask:
             log.warning("SAM 3를 쓸 수 없어 배경차이 방식으로 전환합니다: %s", reason)
             holder.segmenter = BackgroundSegmenter()
             monitor.segmenter = holder.segmenter
-            monitor._restore_zone()
+            monitor.restore_zones()
             holder.status = "fallback"
             repo.add_event(None, "error", f"SAM 3 사용 불가 → 배경차이 방식으로 전환 ({reason})")
         else:
@@ -126,56 +127,77 @@ def create_app(config: dict | None = None) -> Flask:
             return error("image 파일이 필요합니다.")
         monitor.push_frame(decode_image(file.read()))
         monitor.step()  # 움직임 기준 프레임 갱신
-        if monitor.zone is None:
+        if not monitor.zones:
             return jsonify({"ok": True, "measured": False})
         try:
-            result = monitor.measure(source="upload")
+            results = monitor.measure(source="upload")
         except RuntimeError as exc:
             return error(str(exc), 409)
-        return jsonify({"ok": True, "measured": True, **result})
+        return jsonify({"ok": True, "measured": True, "results": results})
 
-    @app.post("/api/zone")
-    def create_zone():
+    def model_busy():
         if holder.status == "loading":
             return error("SAM 3 모델을 불러오는 중입니다. 잠시 후 다시 시도하세요.", 409)
+        return None
+
+    @app.post("/api/zones")
+    def create_zone():
+        if (busy := model_busy()) is not None:
+            return busy
         body = request.get_json(force=True, silent=True) or {}
         try:
-            zone = monitor.set_zone(
+            zone = monitor.add_zone(
                 name=(body.get("name") or "A4 용지").strip(),
                 prompt=(body.get("prompt") or "book").strip(),
                 x=int(body["x"]),
                 y=int(body["y"]),
                 w=int(body["w"]),
                 h=int(body["h"]),
-                alert_threshold=float(body.get("alert_threshold", 35)),
+                alert_threshold=parse_threshold(body.get("alert_threshold", 35)),
             )
         except KeyError as exc:
             return error(f"{exc.args[0]} 값이 필요합니다.")
         except (ValueError, RuntimeError) as exc:
             return error(str(exc), 409)
-        return jsonify({"ok": True, "zone": zone, "status": monitor.status()})
+        return jsonify({"ok": True, "zone": zone})
 
-    @app.post("/api/zone/threshold")
-    def set_threshold():
+    def parse_threshold(value) -> float:
+        value = float(value)
+        if not 0 < value < 100:
+            raise ValueError("알림 기준은 0과 100 사이여야 합니다.")
+        return value
+
+    @app.patch("/api/zones/<int:zone_id>")
+    def update_zone(zone_id: int):
         body = request.get_json(force=True, silent=True) or {}
+        if zone_id not in monitor.zones:
+            return error("구역을 찾을 수 없습니다.", 404)
         try:
-            value = float(body["alert_threshold"])
-            if not 0 < value < 100:
-                raise ValueError("알림 기준은 0과 100 사이여야 합니다.")
-            monitor.update_threshold(value)
-        except (KeyError, ValueError, RuntimeError) as exc:
-            return error(str(exc))
-        return jsonify({"ok": True, "status": monitor.status()})
+            monitor.update_threshold(zone_id, parse_threshold(body.get("alert_threshold")))
+        except (TypeError, ValueError) as exc:
+            return error(str(exc) if isinstance(exc, ValueError) else "alert_threshold 값이 필요합니다.")
+        return jsonify({"ok": True, "zone": monitor.get_zone(zone_id).to_status()})
+
+    @app.delete("/api/zones/<int:zone_id>")
+    def delete_zone(zone_id: int):
+        try:
+            monitor.remove_zone(zone_id)
+        except KeyError as exc:
+            return error(str(exc.args[0]), 404)
+        return jsonify({"ok": True})
 
     @app.post("/api/measure")
     def measure():
-        if holder.status == "loading":
-            return error("SAM 3 모델을 불러오는 중입니다.", 409)
+        if (busy := model_busy()) is not None:
+            return busy
+        body = request.get_json(force=True, silent=True) or {}
         try:
-            result = monitor.measure(source="manual")
+            results = monitor.measure(body.get("zone_id"), source="manual")
+        except KeyError as exc:
+            return error(str(exc.args[0]), 404)
         except RuntimeError as exc:
             return error(str(exc), 409)
-        return jsonify({"ok": True, **result})
+        return jsonify({"ok": True, "results": results})
 
     @app.post("/api/restart-compare/dismiss")
     def dismiss_compare():
@@ -191,12 +213,18 @@ def create_app(config: dict | None = None) -> Flask:
             "status": holder.status,
             "error": holder.error,
         }
-        zone_id = data["zone"]["id"] if data["zone"] else None
-        data["events"] = repo.events(zone_id, limit=20)
-        data["history"] = [] if zone_id is None else [
-            {"level": m["level"], "at": m["created_at"], "source": m["source"]}
-            for m in reversed(repo.measurements(zone_id, limit=30))
-        ]
+        data["events"] = repo.events(limit=40)
+        for zone in data["zones"]:
+            zone["history"] = [
+                {"level": m["level"], "at": m["created_at"], "source": m["source"]}
+                for m in reversed(repo.measurements(zone["id"], limit=30))
+            ]
+        today = datetime.now().strftime("%Y-%m-%dT00:00:00")
+        counts = repo.event_counts(today)
+        data["today"] = {"increase": counts.get("increase", 0), "decrease": counts.get("decrease", 0),
+                         "alert": counts.get("alert", 0)}
+        measured = [z["last_measured_at"] for z in data["zones"] if z["last_measured_at"]]
+        data["last_measured_at"] = max(measured) if measured else None
         return jsonify(data)
 
     @app.get("/snapshots/<path:name>")

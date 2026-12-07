@@ -40,16 +40,21 @@ class Repository:
 
     # ---- zones ---------------------------------------------------------
     def create_zone(self, name: str, prompt: str, x: int, y: int, w: int, h: int, alert_threshold: float) -> int:
-        self._execute("UPDATE zones SET active = 0 WHERE active = 1")
         cur = self._execute(
             "INSERT INTO zones (name, prompt, x, y, w, h, alert_threshold, created_at) VALUES (?,?,?,?,?,?,?,?)",
             (name, prompt, x, y, w, h, alert_threshold, now_iso()),
         )
         return int(cur.lastrowid)
 
-    def active_zone(self) -> dict | None:
-        rows = self._query("SELECT * FROM zones WHERE active = 1 ORDER BY id DESC LIMIT 1")
+    def active_zones(self) -> list[dict]:
+        return self._query("SELECT * FROM zones WHERE active = 1 ORDER BY id")
+
+    def zone(self, zone_id: int) -> dict | None:
+        rows = self._query("SELECT * FROM zones WHERE id = ?", (zone_id,))
         return rows[0] if rows else None
+
+    def deactivate_zone(self, zone_id: int) -> None:
+        self._execute("UPDATE zones SET active = 0 WHERE id = ?", (zone_id,))
 
     def update_threshold(self, zone_id: int, threshold: float) -> None:
         self._execute("UPDATE zones SET alert_threshold = ? WHERE id = ?", (threshold, zone_id))
@@ -99,6 +104,11 @@ class Repository:
         return int(cur.lastrowid)
 
     def events(self, zone_id: int | None = None, limit: int = 30) -> list[dict]:
+        base = "SELECT e.*, z.name AS zone_name FROM events e LEFT JOIN zones z ON z.id = e.zone_id"
         if zone_id is None:
-            return self._query("SELECT * FROM events ORDER BY id DESC LIMIT ?", (limit,))
-        return self._query("SELECT * FROM events WHERE zone_id = ? ORDER BY id DESC LIMIT ?", (zone_id, limit))
+            return self._query(f"{base} ORDER BY e.id DESC LIMIT ?", (limit,))
+        return self._query(f"{base} WHERE e.zone_id = ? ORDER BY e.id DESC LIMIT ?", (zone_id, limit))
+
+    def event_counts(self, since: str) -> dict[str, int]:
+        rows = self._query("SELECT kind, COUNT(*) AS n FROM events WHERE created_at >= ? GROUP BY kind", (since,))
+        return {r["kind"]: int(r["n"]) for r in rows}

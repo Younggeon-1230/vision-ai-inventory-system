@@ -56,6 +56,9 @@ class Repository:
     def deactivate_zone(self, zone_id: int) -> None:
         self._execute("UPDATE zones SET active = 0 WHERE id = ?", (zone_id,))
 
+    def update_zone_rect(self, zone_id: int, x: int, y: int, w: int, h: int) -> None:
+        self._execute("UPDATE zones SET x = ?, y = ?, w = ?, h = ? WHERE id = ?", (x, y, w, h, zone_id))
+
     def update_threshold(self, zone_id: int, threshold: float) -> None:
         self._execute("UPDATE zones SET alert_threshold = ? WHERE id = ?", (threshold, zone_id))
 

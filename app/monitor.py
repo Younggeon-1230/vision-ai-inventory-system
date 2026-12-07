@@ -191,6 +191,35 @@ class ZoneMonitor:
         self.measure(zone_id, source="init")
         return rt.to_status()
 
+    def relocate_zone(self, zone_id: int, x: int, y: int, w: int, h: int) -> dict:
+        """카메라가 움직였을 때 구역 위치만 다시 잡는다. 이름·프롬프트·알림 기준·기록은 그대로 둔다."""
+        rt = self.get_zone(zone_id)
+        frame = self.latest_frame()
+        if frame is None:
+            raise RuntimeError("카메라 화면이 없습니다.")
+        roi = Roi(int(x), int(y), int(w), int(h)).clamp(frame.shape[1], frame.shape[0])
+        if roi.w < 10 or roi.h < 10:
+            raise ValueError("구역이 너무 작습니다. 조금 더 크게 드래그하세요.")
+        self.repo.update_zone_rect(rt.id, roi.x, roi.y, roi.w, roi.h)
+        if hasattr(self.segmenter, "calibrate"):
+            self.segmenter.calibrate(rt.id, frame, roi)
+            self.repo.save_bg_lab(rt.id, self.segmenter.get_calibration(rt.id))
+        with self._lock:
+            rt.zone = self.repo.zone(rt.id)
+            rt.roi = roi
+            rt.top_y = None
+            rt.pending_restart = None
+            rt.reset_motion()
+        self.repo.add_event(rt.id, "zone", f"구역 위치 재설정 ({roi.w}×{roi.h}px)")
+        self.measure(rt.id, source="relocate")
+        return rt.to_status()
+
+    def remove_all_zones(self) -> int:
+        ids = [rt.id for rt in self._zone_list()]
+        for zid in ids:
+            self.remove_zone(zid)
+        return len(ids)
+
     def remove_zone(self, zone_id: int) -> None:
         rt = self.get_zone(zone_id)
         self.repo.deactivate_zone(rt.id)
@@ -338,6 +367,9 @@ class ZoneMonitor:
             self.repo.add_event(rt.id, "measure", f"초기 실사: 재고 {after:.0f}%", None, after)
             return
         if source == "restart":  # 재시작 비교는 restart_diff 이벤트로 따로 남긴다
+            return
+        if source == "relocate":  # 위치를 바꾼 것이지 재고가 드나든 것이 아니다
+            self.repo.add_event(rt.id, "measure", f"위치 재설정 후 실사: 재고 {after:.0f}%", before, after)
             return
         diff = after - before
         if diff > self.settings.change_tolerance:

@@ -137,3 +137,25 @@ def test_restart_compare(tmp_path):
     assert cmp["before"]["image"] and cmp["after"]["image"]
     assert "restart_diff" in [e["kind"] for e in repo.events(zone["id"], limit=50)]
     repo.close()
+
+
+def test_relocate_zone_after_camera_moved(monitor):
+    import numpy as np
+
+    m = monitor
+    feed(m, two_stacks(200, 200))
+    zid = m.add_zone("A4 용지", "book", **ROI_LEFT, alert_threshold=35)["id"]
+
+    # 누가 카메라를 건드려 화면이 오른쪽으로 40px 밀렸다 → 구역을 다시 그린다
+    shifted = np.roll(two_stacks(200, 200), 40, axis=1)
+    feed(m, shifted, 3)
+    moved = dict(ROI_LEFT, x=ROI_LEFT["x"] + 40)
+    zone = m.relocate_zone(zid, **moved)
+
+    assert zone["x"] == moved["x"] and zone["name"] == "A4 용지" and zone["alert_threshold"] == 35
+    assert zone["level"] == pytest.approx(66.7, abs=2)
+    ks = kinds(m, zid)
+    assert "increase" not in ks and "decrease" not in ks  # 위치 변경은 입출고가 아니다
+    assert len(m.repo.measurements(zid)) == 2  # 초기 실사 + 재설정 후 실사
+
+    assert m.remove_all_zones() == 1 and m.status()["zones"] == []

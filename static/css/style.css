@@ -87,7 +87,16 @@ b { font-weight: 700; }
 .btn.small { padding: 5px 11px; font-size: 12.5px; border-radius: 8px; }
 .icon-btn { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; border: 1px solid transparent; background: transparent;
   color: var(--muted); cursor: pointer; font-size: 18px; line-height: 1; }
-.icon-btn:hover { background: #FBEAE4; color: var(--down); }
+.icon-btn:hover { background: var(--soft); color: var(--navy); }
+.icon-btn.zc-delete:hover { background: #FBEAE4; color: var(--down); }
+.btn.danger { color: var(--down); border-color: #EBC9BA; }
+.btn.danger:hover:not(:disabled) { background: #FBEAE4; border-color: #E2AE98; }
+.head-right { display: inline-flex; align-items: center; gap: 10px; }
+.relocate-hint { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); z-index: 2; display: flex; align-items: center; gap: 12px;
+  background: rgba(255, 255, 255, .97); color: var(--ink); padding: 9px 10px 9px 16px; border-radius: 10px; font-size: 14px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .25); border: 1px solid var(--line); white-space: nowrap; }
+.relocate-hint b { color: var(--navy); }
+.zone-card.relocating { outline: 2px dashed var(--zc); outline-offset: -2px; }
 .icon-btn svg { width: 16px; height: 16px; }
 .video-controls { display: inline-flex; align-items: center; gap: 6px; padding-left: 8px; margin-left: 2px; border-left: 1px solid var(--line); }
 .message { font-size: 13px; color: var(--muted); margin-left: 6px; }

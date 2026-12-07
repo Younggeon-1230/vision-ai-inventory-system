@@ -64,6 +64,14 @@ def test_two_zones_measure_all_and_delete(client):
     assert len(client.get("/api/status").get_json()["zones"]) == 1
     assert client.delete("/api/zones/9999").status_code == 404
 
+    zid = a.get_json()["zone"]["id"]
+    res = client.put(f"/api/zones/{zid}/rect", json={**ROI_LEFT, "y": ROI_LEFT["y"] + 10, "h": ROI_LEFT["h"] - 10})
+    assert res.status_code == 200 and res.get_json()["zone"]["y"] == ROI_LEFT["y"] + 10
+    assert client.put("/api/zones/9999/rect", json=ROI_LEFT).status_code == 404
+
+    assert client.delete("/api/zones").get_json()["removed"] == 1
+    assert client.get("/api/status").get_json()["zones"] == []
+
 
 def test_upload_and_threshold(client):
     data = {"image": (__import__("io").BytesIO(jpeg(scene(200))), "shelf.jpg")}

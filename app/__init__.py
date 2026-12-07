@@ -178,6 +178,26 @@ def create_app(config: dict | None = None) -> Flask:
             return error(str(exc) if isinstance(exc, ValueError) else "alert_threshold 값이 필요합니다.")
         return jsonify({"ok": True, "zone": monitor.get_zone(zone_id).to_status()})
 
+    @app.put("/api/zones/<int:zone_id>/rect")
+    def relocate_zone(zone_id: int):
+        """카메라가 움직였을 때 기존 구역의 위치만 다시 지정한다."""
+        if (busy := model_busy()) is not None:
+            return busy
+        if zone_id not in monitor.zones:
+            return error("구역을 찾을 수 없습니다.", 404)
+        body = request.get_json(force=True, silent=True) or {}
+        try:
+            zone = monitor.relocate_zone(zone_id, int(body["x"]), int(body["y"]), int(body["w"]), int(body["h"]))
+        except KeyError as exc:
+            return error(f"{exc.args[0]} 값이 필요합니다.")
+        except (ValueError, RuntimeError) as exc:
+            return error(str(exc), 409)
+        return jsonify({"ok": True, "zone": zone})
+
+    @app.delete("/api/zones")
+    def delete_all_zones():
+        return jsonify({"ok": True, "removed": monitor.remove_all_zones()})
+
     @app.delete("/api/zones/<int:zone_id>")
     def delete_zone(zone_id: int):
         try:

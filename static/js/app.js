@@ -24,6 +24,7 @@
   let stream = null;
   let sending = false;
   let drawing = false, dragStart = null, dragRect = null, zoneMode = false;
+  let relocateId = null; // 위치를 다시 지정할 구역 (null이면 새 구역 추가)
   let status = null;
   let eventFilter = "all";
   let lastEventId = null; // 새 이벤트 토스트용
@@ -216,11 +217,19 @@
     return PRESETS.find((p) => !used.has(p.name)) || { name: `품목 ${used.size + 1}`, prompt: "box" };
   }
 
-  function setZoneMode(on) {
+  function setZoneMode(on, relocate = null) {
     zoneMode = on;
+    relocateId = on ? relocate : null;
     overlay.classList.toggle("drawing", on);
-    $("btnZone").classList.toggle("active", on);
-    $("zoneForm").classList.toggle("hidden", !on);
+    $("btnZone").classList.toggle("active", on && !relocateId);
+    $("zoneForm").classList.toggle("hidden", !on || !!relocateId);
+    $("relocateHint").classList.toggle("hidden", !relocateId);
+    cards.forEach((c, id) => c.classList.toggle("relocating", id === relocateId));
+    if (relocateId) {
+      const z = (status?.zones || []).find((x) => x.id === relocateId);
+      $("relocateName").textContent = z ? z.name : "";
+      return;
+    }
     if (on) {
       const s = suggestName();
       $("inName").value = s.name;
@@ -248,6 +257,7 @@
   $("inPrompt").addEventListener("input", markPreset);
   $("zoneForm").addEventListener("submit", (e) => e.preventDefault());
   $("zfCancel").addEventListener("click", () => setZoneMode(false));
+  $("relocateCancel").addEventListener("click", () => setZoneMode(false));
 
   function pointer(e) {
     const r = overlay.getBoundingClientRect();
@@ -273,10 +283,26 @@
     if (!dragRect || !box || dragRect.w < 8 || dragRect.h < 8) { dragRect = null; return; }
     const [x1, y1] = toFrame(dragRect.x, dragRect.y, box);
     const [x2, y2] = toFrame(dragRect.x + dragRect.w, dragRect.y + dragRect.h, box);
+    const rect = { x: Math.round(x1), y: Math.round(y1), w: Math.round(x2 - x1), h: Math.round(y2 - y1) };
+    if (relocateId) {
+      const id = relocateId;
+      setMessage("구역 위치 저장 후 다시 실사 중...");
+      try {
+        const data = await api(`/api/zones/${id}/rect`, { method: "PUT", json: rect });
+        setZoneMode(false);
+        setMessage(`'${data.zone.name}' 구역 위치를 다시 잡았습니다 · 현재 재고 ${pct(data.zone.level)}%`);
+        await refreshStatus();
+      } catch (err) {
+        setMessage(err.message, true);
+      } finally {
+        dragRect = null;
+      }
+      return;
+    }
     const body = {
       name: $("inName").value.trim(), prompt: $("inPrompt").value.trim(),
       alert_threshold: Number($("inThreshold").value),
-      x: Math.round(x1), y: Math.round(y1), w: Math.round(x2 - x1), h: Math.round(y2 - y1),
+      ...rect,
     };
     setMessage(`'${body.name}' 구역 저장 후 초기 실사 중...`);
     try {
@@ -315,6 +341,7 @@
 
     if (box && status && status.frame_size) {
       for (const z of status.zones) {
+        ctx.globalAlpha = z.id === relocateId ? 0.35 : 1;
         const color = z.alert_active ? AMBER : zoneColor(z.id);
         const [sx, sy] = toScreen(z.x, z.y, box);
         const sw = z.w * box.scale, sh = z.h * box.scale;
@@ -372,6 +399,7 @@
         ctx.fillStyle = "#fff";
         ctx.fillText(label, sx + 9, ly + 18);
       }
+      ctx.globalAlpha = 1;
     }
 
     if (dragRect) {
@@ -431,7 +459,8 @@
   function renderZoneCards(zones) {
     const list = $("zoneList");
     $("zoneEmpty").classList.toggle("hidden", zones.length > 0);
-    $("zonesMeta").textContent = zones.length ? `${zones.length}개 품목 · 아래 0% / 위 100%` : "";
+    $("zonesMeta").textContent = zones.length ? `${zones.length}개 품목` : "";
+    $("btnClearZones").classList.toggle("hidden", !zones.length);
     const alive = new Set(zones.map((z) => z.id));
     for (const [id, card] of cards) if (!alive.has(id)) { card.remove(); cards.delete(id); }
 
@@ -466,6 +495,10 @@
     };
     input.addEventListener("change", apply);
     input.addEventListener("keydown", (e) => { if (e.key === "Enter") input.blur(); });
+    card.querySelector(".zc-move").addEventListener("click", () => {
+      if (!source) { setMessage("카메라나 동영상을 먼저 켜세요.", true); return; }
+      setZoneMode(relocateId !== zoneId, zoneId);
+    });
     card.querySelector(".zc-delete").addEventListener("click", async () => {
       const name = card.querySelector(".zc-name").textContent;
       if (!confirm(`'${name}' 구역을 삭제할까요? 기록은 남고 감시만 멈춥니다.`)) return;
@@ -613,6 +646,16 @@
     document.querySelectorAll("#eventTabs .tab").forEach((t) => t.classList.toggle("active", t === tab));
     delete $("events").dataset.html;
     render();
+  });
+  $("btnClearZones").addEventListener("click", async () => {
+    const n = (status?.zones || []).length;
+    if (!n || !confirm(`구역 ${n}개를 모두 삭제할까요? 기록은 남고 감시만 멈춥니다.`)) return;
+    try {
+      await api("/api/zones", { method: "DELETE" });
+      setZoneMode(false);
+      setMessage("모든 구역을 삭제했습니다. [+ 구역 추가]로 다시 지정하세요.");
+      await refreshStatus();
+    } catch (err) { setMessage(err.message, true); }
   });
   $("btnDismiss").addEventListener("click", () => api("/api/restart-compare/dismiss", { method: "POST" }).then(refreshStatus).catch(() => {}));
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && zoneMode) setZoneMode(false); });

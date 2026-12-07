@@ -85,7 +85,14 @@ class Sam3Segmenter:
 
     name = "sam3"
 
-    def __init__(self, score_threshold: float = 0.5, margin_ratio: float = 0.15) -> None:
+    # SAM 3 프로세서가 이 값 미만은 아예 버린다. 점수를 진단용으로 보려고 낮게 둔다.
+    _PROCESSOR_FLOOR = 0.1
+
+    def __init__(self, score_threshold: float | None = None, margin_ratio: float = 0.15) -> None:
+        if score_threshold is None:
+            import os
+
+            score_threshold = float(os.environ.get("SAM3_SCORE_THRESHOLD", "0.4"))
         self.score_threshold = score_threshold
         self.margin_ratio = margin_ratio
         self._processor = None
@@ -111,7 +118,7 @@ class Sam3Segmenter:
                 log.info("SAM 3 모델을 불러오는 중... (autocast %s)", sam3_autocast_dtype())
                 with self._autocast():
                     model = build_sam3_image_model()
-                    self._processor = Sam3Processor(model)
+                    self._processor = Sam3Processor(model, confidence_threshold=self._PROCESSOR_FLOOR)
                 log.info("SAM 3 모델 준비 완료")
             except Exception as exc:  # pragma: no cover - 학교 PC에서만 실행
                 self.load_error = f"{type(exc).__name__}: {exc}"

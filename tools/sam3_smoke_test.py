@@ -36,7 +36,7 @@ print(torch.__version__, torch.version.cuda, torch.cuda.get_device_name(0),
 
 t = time.perf_counter()
 with autocast:
-    processor = Sam3Processor(build_sam3_image_model())
+    processor = Sam3Processor(build_sam3_image_model(), confidence_threshold=0.1)  # 낮은 점수도 모두 출력
 torch.cuda.synchronize()
 print(f"load {time.perf_counter() - t:.1f}s")
 

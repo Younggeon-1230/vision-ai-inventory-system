@@ -218,6 +218,16 @@ class ZoneMonitor:
             elapsed_ms = int((time.perf_counter() - started) * 1000)
 
             image_name = self._save_snapshot(frame, roi, level_res.top_y, level_res.level, result.mask)
+            if result.instances == 0:
+                # 아무것도 못 찾은 경우: 원본 화면을 남기고 점수를 기록해 원인을 확인할 수 있게 한다.
+                raw_name = image_name.replace("m_", "raw_", 1)
+                cv2.imwrite(str(self.snapshot_dir / raw_name), frame, [cv2.IMWRITE_JPEG_QUALITY, 92])
+                best = max(result.scores) if result.scores else None
+                thr = getattr(self.segmenter, "score_threshold", None)
+                detail = f"최고 점수 {best:.2f}" if best is not None else "후보 없음"
+                if thr is not None:
+                    detail += f" / 기준 {thr:.2f}"
+                self.repo.add_event(zone["id"], "error", f"인식 0개 ({detail}) · 원본 {raw_name}")
             before = self.level
             after = level_res.level
             self.repo.add_measurement(

@@ -9,6 +9,9 @@ CREATE TABLE IF NOT EXISTS zones (
     h               INTEGER NOT NULL,
     alert_threshold REAL    NOT NULL DEFAULT 35,  -- 이 값(%) 미만이면 알림
     direction       TEXT    NOT NULL DEFAULT 'up', -- 측정 방향: up(쌓기) / right·left(꽂기)
+    capacity        INTEGER,                    -- 가득 찼을 때 수량. 있으면 실사 수량(약 n개)과 장부를 비교한다
+    book_qty        INTEGER,                    -- 장부 수량 (사용자가 설정하기 전에는 NULL)
+    tolerance       INTEGER NOT NULL DEFAULT 1, -- 장부-실사 허용 오차 (±개)
     bg_lab          TEXT,                       -- 배경 기준색 (background 세그멘터용, JSON)
     active          INTEGER NOT NULL DEFAULT 1,
     created_at      TEXT    NOT NULL
@@ -37,5 +40,18 @@ CREATE TABLE IF NOT EXISTS events (
     created_at   TEXT    NOT NULL
 );
 
+-- 장부 전표: 입고 / 출고 / 장부 설정 / 재고 조정 (장부 수량이 왜 바뀌었는지 남긴다)
+CREATE TABLE IF NOT EXISTS transactions (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    zone_id     INTEGER NOT NULL REFERENCES zones(id),
+    kind        TEXT    NOT NULL,              -- in / out / set / adjust
+    qty         INTEGER NOT NULL,              -- 전표 수량 (set·adjust는 설정한 장부 수량)
+    book_before INTEGER,
+    book_after  INTEGER NOT NULL,
+    memo        TEXT,
+    created_at  TEXT    NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_transactions_zone ON transactions(zone_id, id);
 CREATE INDEX IF NOT EXISTS idx_measurements_zone ON measurements(zone_id, id);
 CREATE INDEX IF NOT EXISTS idx_events_zone ON events(zone_id, id);

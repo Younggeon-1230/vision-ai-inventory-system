@@ -11,6 +11,14 @@
 - 움직임은 Optical Flow로 구역마다 따로 본다 (가벼운 연산, 매 프레임).
 - 무거운 세그멘터(SAM 3)는 움직임이 멈춘 구역에만 한 번 실행한다.
 - 손이 구역 안에서 움직이는 동안에는 그 구역을 측정하지 않는다.
+
+장부-실사 비교 (WMS)
+--------------------
+- 구역에 최대 수량(capacity)을 넣으면 실사 수량 ≈ 재고율 × 최대 수량 으로 환산한다.
+- 장부 수량은 사용자가 등록한 전표(입고·출고·설정·조정)로만 바뀐다.
+  카메라가 감지한 입고·반출은 장부를 바꾸지 않는다. 그래야 둘을 비교해 불일치를 찾을 수 있다.
+- 차이가 허용 오차를 넘으면 곧바로 경고하지 않고 "확인 중"으로 두었다가,
+  유예 시간이 지나도 그대로면 불일치로 알린다 (전표와 실물 이동 사이의 시간차를 흡수).
 """
 
 from __future__ import annotations
@@ -41,6 +49,7 @@ class MonitorSettings:
     change_tolerance: float = 3.0  # 이 값(%p) 이하의 변화는 "변화 없음"으로 본다
     restart_warmup_frames: int = 10  # 재시작 후 자동 비교 실사까지 기다릴 프레임 수
     max_zones: int = 6  # 한 화면에 둘 수 있는 구역 수
+    mismatch_grace_sec: float = 60.0  # 장부-실사 차이가 이 시간 넘게 이어지면 불일치로 알린다
 
 
 def settings_from_env() -> MonitorSettings:
@@ -52,7 +61,17 @@ def settings_from_env() -> MonitorSettings:
         s.still_frames = max(1, int(os.environ["VISION_STILL_FRAMES"]))
     if os.environ.get("VISION_MOVING_FRAMES"):
         s.moving_frames = max(1, int(os.environ["VISION_MOVING_FRAMES"]))
+    if os.environ.get("VISION_MISMATCH_GRACE"):
+        s.mismatch_grace_sec = max(0.0, float(os.environ["VISION_MISMATCH_GRACE"]))
     return s
+
+
+LEDGER_KINDS = {"in": "입고", "out": "출고", "set": "장부 설정", "adjust": "재고 조정"}
+MISMATCH_CAUSE = {
+    "txn": "전표 처리 후 실물 재고 변화 미확인",
+    "loss": "원인 추정: 미등록 반출",
+    "gain": "원인 추정: 미등록 입고",
+}
 
 
 def alert_message(name: str, threshold: float) -> str:
@@ -80,6 +99,11 @@ class ZoneRuntime:
         self.pending_restart: dict | None = None
         self.frames_since_start = 0
         self.restart_compare: dict | None = None
+        # 장부-실사 비교 상태
+        self.ledger_checked = False  # 이번 실행에서 실사 후 한 번이라도 비교했는가
+        self.mismatch_since: float | None = None  # 차이가 생긴 시각 (time.monotonic)
+        self.mismatch_cause: str | None = None  # txn / loss / gain
+        self.mismatch_active = False  # 불일치 경고 중
 
     @property
     def id(self) -> int:
@@ -96,6 +120,56 @@ class ZoneRuntime:
     @property
     def threshold(self) -> float:
         return float(self.zone["alert_threshold"])
+
+    @property
+    def capacity(self) -> int | None:
+        cap = self.zone.get("capacity")
+        return int(cap) if cap else None
+
+    @property
+    def book_qty(self) -> int | None:
+        qty = self.zone.get("book_qty")
+        return None if qty is None else int(qty)
+
+    @property
+    def tolerance(self) -> int:
+        tol = self.zone.get("tolerance")
+        return 1 if tol is None else int(tol)
+
+    @property
+    def observed_qty(self) -> int | None:
+        """실사 수량(근사) = 재고율 × 최대 수량."""
+        if self.capacity is None or self.level is None:
+            return None
+        return int(round(self.level / 100.0 * self.capacity))
+
+    def ledger_diff(self) -> int | None:
+        if self.book_qty is None or self.observed_qty is None:
+            return None
+        return self.observed_qty - self.book_qty
+
+    def ledger_state(self) -> str:
+        if self.capacity is None:
+            return "off"  # 장부 비교를 쓰지 않는 구역
+        if self.book_qty is None:
+            return "unset"
+        if not self.ledger_checked:
+            return "waiting"
+        if self.mismatch_active:
+            return "mismatch"
+        if self.mismatch_since is not None:
+            return "pending"
+        return "match"
+
+    def mismatch_message(self, with_name: bool = True) -> str | None:
+        diff = self.ledger_diff()
+        if diff is None or self.mismatch_cause is None:
+            return None
+        text = (
+            f"장부-실사 불일치: 장부 {self.book_qty}개 · 실사 약 {self.observed_qty}개 "
+            f"({diff:+d}개) · {MISMATCH_CAUSE[self.mismatch_cause]}"
+        )
+        return f"{self.name} {text}" if with_name else text
 
     def reset_motion(self) -> None:
         self.motion.reset()
@@ -117,6 +191,19 @@ class ZoneRuntime:
             last_measured_at=self.last_measured_at,
             last_error=self.last_error,
             pending_restart_check=bool(self.pending_restart),
+            capacity=self.capacity,
+            tolerance=self.tolerance,
+            ledger={
+                "state": self.ledger_state(),
+                "book_qty": self.book_qty,
+                "observed_qty": self.observed_qty,
+                "diff": self.ledger_diff(),
+                "cause": self.mismatch_cause if self.mismatch_since is not None else None,
+                "message": self.mismatch_message() if self.mismatch_active else None,
+                "pending_sec": None
+                if self.mismatch_since is None or self.mismatch_active
+                else round(time.monotonic() - self.mismatch_since, 1),
+            },
         )
         return data
 
@@ -174,8 +261,19 @@ class ZoneMonitor:
         return rt
 
     def add_zone(
-        self, name: str, prompt: str, x: int, y: int, w: int, h: int, alert_threshold: float, direction: str = "up"
+        self,
+        name: str,
+        prompt: str,
+        x: int,
+        y: int,
+        w: int,
+        h: int,
+        alert_threshold: float,
+        direction: str = "up",
+        capacity: int | None = None,
+        tolerance: int = 1,
     ) -> dict:
+        capacity, tolerance = self._check_ledger_settings(capacity, tolerance)
         if direction not in DIRECTIONS:
             raise ValueError("측정 방향은 up(쌓기), right·left(꽂기) 중 하나여야 합니다.")
         if len(self.zones) >= self.settings.max_zones:
@@ -190,7 +288,9 @@ class ZoneMonitor:
         if any(z.name == name for z in self._zone_list()):
             raise ValueError(f"'{name}' 구역이 이미 있습니다. 다른 이름을 쓰세요.")
 
-        zone_id = self.repo.create_zone(name, prompt, roi.x, roi.y, roi.w, roi.h, float(alert_threshold), direction)
+        zone_id = self.repo.create_zone(
+            name, prompt, roi.x, roi.y, roi.w, roi.h, float(alert_threshold), direction, capacity, tolerance
+        )
         if hasattr(self.segmenter, "calibrate"):
             self.segmenter.calibrate(zone_id, frame, roi, direction=direction)
             self.repo.save_bg_lab(zone_id, self.segmenter.get_calibration(zone_id))
@@ -201,7 +301,8 @@ class ZoneMonitor:
         self.repo.add_event(
             zone_id,
             "zone",
-            f"구역 지정 ({roi.w}×{roi.h}px) · {how} · 프롬프트 \"{prompt}\" · 알림 기준 {alert_threshold:g}% 미만",
+            f"구역 지정 ({roi.w}×{roi.h}px) · {how} · 프롬프트 \"{prompt}\" · 알림 기준 {alert_threshold:g}% 미만"
+            + (f" · 최대 {capacity}개" if capacity else ""),
         )
         self.measure(zone_id, source="init")
         return rt.to_status()
@@ -228,6 +329,127 @@ class ZoneMonitor:
         self.repo.add_event(rt.id, "zone", f"구역 위치 재설정 ({roi.w}×{roi.h}px)")
         self.measure(rt.id, source="relocate")
         return rt.to_status()
+
+    # ----------------------------------------------------------------- ledger
+    @staticmethod
+    def _check_ledger_settings(capacity, tolerance) -> tuple[int | None, int]:
+        capacity = None if capacity in (None, "", 0, "0") else int(capacity)
+        if capacity is not None and not 1 <= capacity <= 999:
+            raise ValueError("최대 수량은 1~999개 사이여야 합니다.")
+        tolerance = 1 if tolerance in (None, "") else int(tolerance)
+        if not 0 <= tolerance <= 99:
+            raise ValueError("허용 오차는 0~99개 사이여야 합니다.")
+        return capacity, tolerance
+
+    def update_ledger_settings(self, zone_id: int, capacity, tolerance) -> None:
+        rt = self.get_zone(zone_id)
+        capacity, tolerance = self._check_ledger_settings(capacity, tolerance)
+        self.repo.update_ledger_settings(rt.id, capacity, tolerance)
+        with self._lock:
+            rt.zone = self.repo.zone(rt.id)
+        text = f"최대 {capacity}개 · 허용 오차 ±{tolerance}개" if capacity else "장부 비교 끔"
+        self.repo.add_event(rt.id, "setting", f"장부 설정 변경: {text}")
+        self._evaluate_ledger(rt, trigger="setting")
+
+    def ledger(self, zone_id: int, kind: str, qty: int | None = None, memo: str = "") -> dict:
+        """장부 전표를 등록한다. 장부 수량은 오직 여기서만 바뀐다.
+
+        - in / out : 입고·출고 전표 (qty ≥ 1)
+        - set      : 장부 수량을 직접 입력 (qty ≥ 0)
+        - adjust   : 재고 조정 = 장부를 현재 실사 수량으로 맞춤 (장부가 없을 때는 "실사값으로 시작")
+        """
+        rt = self.get_zone(zone_id)
+        if kind not in LEDGER_KINDS:
+            raise ValueError("전표 종류는 in / out / set / adjust 중 하나여야 합니다.")
+        if rt.capacity is None:
+            raise ValueError("먼저 이 구역의 최대 수량을 설정하세요. 최대 수량이 있어야 실사 수량과 장부를 비교할 수 있습니다.")
+        before = rt.book_qty
+        if kind == "adjust":
+            if rt.observed_qty is None:
+                raise RuntimeError("아직 실사 결과가 없습니다. 실사 후 다시 시도하세요.")
+            after = qty = rt.observed_qty
+        else:
+            if qty in (None, ""):
+                raise ValueError("수량이 필요합니다.")
+            try:
+                qty = int(qty)
+            except (TypeError, ValueError):
+                raise ValueError("수량은 정수여야 합니다.") from None
+            if kind == "set":
+                if qty < 0:
+                    raise ValueError("장부 수량은 0 이상이어야 합니다.")
+                after = qty
+            else:
+                if qty < 1:
+                    raise ValueError("전표 수량은 1개 이상이어야 합니다.")
+                if before is None:
+                    raise ValueError("장부가 아직 없습니다. 먼저 장부 수량을 입력하거나 [실사값으로 시작]을 누르세요.")
+                after = before + qty if kind == "in" else before - qty
+                if after < 0:
+                    raise ValueError(f"장부 수량({before}개)보다 많이 출고할 수 없습니다.")
+
+        self.repo.add_transaction(rt.id, kind, qty, before, after, memo)
+        self.repo.update_book_qty(rt.id, after)
+        with self._lock:
+            rt.zone = self.repo.zone(rt.id)
+        if kind in ("in", "out"):
+            sign = "+" if kind == "in" else "−"
+            text = f"{LEDGER_KINDS[kind]} 전표 {sign}{qty}개 · 장부 {before} → {after}개"
+        elif kind == "adjust":
+            text = f"재고 조정: 장부 {before} → {after}개 (실사 기준)" if before is not None else f"실사 수량으로 장부 시작: {after}개"
+        else:
+            text = f"장부 수량 설정: {before if before is not None else '없음'} → {after}개"
+        if memo:
+            text += f" · {memo}"
+        self.repo.add_event(rt.id, "ledger", text, before, after)
+        # 입고·출고 전표는 실물이 옮겨질 때까지 시간차가 있다 → 원인을 "전표 후 미확인"으로 둔다
+        self._evaluate_ledger(rt, trigger="txn" if kind in ("in", "out") else "setting")
+        return rt.to_status()
+
+    def _evaluate_ledger(self, rt: ZoneRuntime, trigger: str) -> None:
+        """장부와 실사 수량을 비교한다. trigger: measure / txn / setting"""
+        if trigger == "measure":
+            rt.ledger_checked = True
+        diff = rt.ledger_diff()
+        if diff is None or abs(diff) <= rt.tolerance:
+            was_active = rt.mismatch_active
+            rt.mismatch_since = rt.mismatch_cause = None
+            rt.mismatch_active = False
+            if was_active:
+                if diff is None:
+                    self.repo.add_event(rt.id, "mismatch_cleared", "장부 비교 해제")
+                else:
+                    self.repo.add_event(
+                        rt.id,
+                        "mismatch_cleared",
+                        f"장부-실사 일치: 장부 {rt.book_qty}개 · 실사 약 {rt.observed_qty}개",
+                        rt.book_qty,
+                        rt.observed_qty,
+                    )
+            return
+        if not rt.ledger_checked:
+            return  # 이번 실행에서 아직 실사하지 않았다 (재시작 직후 등)
+        if rt.mismatch_since is None:
+            rt.mismatch_since = time.monotonic()
+            rt.mismatch_cause = "txn" if trigger == "txn" else ("loss" if diff < 0 else "gain")
+        elif trigger == "txn":
+            rt.mismatch_cause = "txn"
+        elif not rt.mismatch_active and rt.mismatch_cause != "txn":
+            rt.mismatch_cause = "loss" if diff < 0 else "gain"
+        self._tick_ledger(rt)
+
+    def _tick_ledger(self, rt: ZoneRuntime) -> None:
+        if rt.mismatch_since is None or rt.mismatch_active:
+            return
+        if time.monotonic() - rt.mismatch_since >= self.settings.mismatch_grace_sec:
+            rt.mismatch_active = True
+            # 로그에는 구역 이름이 따로 붙으므로 메시지에서는 뺀다
+            self.repo.add_event(rt.id, "mismatch", rt.mismatch_message(with_name=False), rt.book_qty, rt.observed_qty)
+
+    def tick(self) -> None:
+        """시간이 지나야 바뀌는 상태(불일치 유예)를 갱신한다. 작업 스레드가 수시로 부른다."""
+        for rt in self._zone_list():
+            self._tick_ledger(rt)
 
     def remove_all_zones(self) -> int:
         ids = [rt.id for rt in self._zone_list()]
@@ -263,6 +485,7 @@ class ZoneMonitor:
 
     def step(self) -> bool:
         """새 프레임이 있으면 한 번 처리한다. 처리했으면 True."""
+        self.tick()
         with self._lock:
             if self._frame is None or self._frame_seq == self._processed_seq:
                 return False
@@ -366,6 +589,7 @@ class ZoneMonitor:
             rt.last_error = None
         self._record_change(rt, before, after, source)
         self._update_alert(rt, after)
+        self._evaluate_ledger(rt, trigger="measure")
         self._check_restart(rt, after, image_name)
         log.info("실사 완료: %s %.1f%% (%s, %d ms)", rt.name, after, source, elapsed_ms)
         return {
@@ -373,6 +597,7 @@ class ZoneMonitor:
             "name": rt.name,
             "level": after,
             "instances": result.instances,
+            "observed_qty": rt.observed_qty,
             "elapsed_ms": elapsed_ms,
             "image": image_name,
         }
@@ -488,6 +713,10 @@ class ZoneMonitor:
             "frame_size": None if frame is None else [int(frame.shape[1]), int(frame.shape[0])],
             "zones": zones,
             "alerts": [{"zone_id": z["id"], "message": z["alert_message"]} for z in zones if z["alert_active"]],
+            "mismatches": [
+                {"zone_id": z["id"], "message": z["ledger"]["message"]} for z in zones if z["ledger"]["state"] == "mismatch"
+            ],
             "restart_compare": [c for c in compares if c["changed"]],
             "max_zones": self.settings.max_zones,
+            "mismatch_grace_sec": self.settings.mismatch_grace_sec,
         }

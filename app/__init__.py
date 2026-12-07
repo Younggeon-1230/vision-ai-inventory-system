@@ -155,6 +155,8 @@ def create_app(config: dict | None = None) -> Flask:
                 h=int(body["h"]),
                 alert_threshold=parse_threshold(body.get("alert_threshold", 35)),
                 direction=(body.get("direction") or "up").strip(),
+                capacity=body.get("capacity"),
+                tolerance=body.get("tolerance", 1),
             )
         except KeyError as exc:
             return error(f"{exc.args[0]} 값이 필요합니다.")
@@ -173,10 +175,18 @@ def create_app(config: dict | None = None) -> Flask:
         body = request.get_json(force=True, silent=True) or {}
         if zone_id not in monitor.zones:
             return error("구역을 찾을 수 없습니다.", 404)
+        if not any(k in body for k in ("alert_threshold", "capacity", "tolerance")):
+            return error("alert_threshold, capacity, tolerance 중 하나가 필요합니다.")
         try:
-            monitor.update_threshold(zone_id, parse_threshold(body.get("alert_threshold")))
+            if "alert_threshold" in body:
+                monitor.update_threshold(zone_id, parse_threshold(body.get("alert_threshold")))
+            if "capacity" in body or "tolerance" in body:
+                rt = monitor.get_zone(zone_id)
+                monitor.update_ledger_settings(
+                    zone_id, body.get("capacity", rt.capacity), body.get("tolerance", rt.tolerance)
+                )
         except (TypeError, ValueError) as exc:
-            return error(str(exc) if isinstance(exc, ValueError) else "alert_threshold 값이 필요합니다.")
+            return error(str(exc) if isinstance(exc, ValueError) else "값의 형식이 올바르지 않습니다.")
         return jsonify({"ok": True, "zone": monitor.get_zone(zone_id).to_status()})
 
     @app.put("/api/zones/<int:zone_id>/rect")
@@ -194,6 +204,24 @@ def create_app(config: dict | None = None) -> Flask:
         except (ValueError, RuntimeError) as exc:
             return error(str(exc), 409)
         return jsonify({"ok": True, "zone": zone})
+
+    @app.post("/api/zones/<int:zone_id>/ledger")
+    def post_ledger(zone_id: int):
+        """장부 전표 등록: kind = in(입고) / out(출고) / set(장부 수량 입력) / adjust(재고 조정)."""
+        if zone_id not in monitor.zones:
+            return error("구역을 찾을 수 없습니다.", 404)
+        body = request.get_json(force=True, silent=True) or {}
+        try:
+            zone = monitor.ledger(zone_id, (body.get("kind") or "").strip(), body.get("qty"), (body.get("memo") or "").strip())
+        except (TypeError, ValueError) as exc:
+            return error(str(exc) if isinstance(exc, ValueError) else "수량 형식이 올바르지 않습니다.")
+        except RuntimeError as exc:
+            return error(str(exc), 409)
+        return jsonify({"ok": True, "zone": zone})
+
+    @app.get("/api/zones/<int:zone_id>/transactions")
+    def get_transactions(zone_id: int):
+        return jsonify({"ok": True, "transactions": repo.transactions(zone_id, limit=50)})
 
     @app.delete("/api/zones")
     def delete_all_zones():

@@ -33,7 +33,7 @@
   <div class="kpi"><span class="kpi-label">감시 구역</span><span class="kpi-value"><b id="kpiZones">0</b><small id="kpiZonesMax">/ 6</small></span></div>
   <div class="kpi" id="kpiAlertCard"><span class="kpi-label">재고 부족</span><span class="kpi-value"><b id="kpiAlerts">0</b><small>개 품목</small></span></div>
   <div class="kpi"><span class="kpi-label">오늘 입고 · 반출</span><span class="kpi-value"><b id="kpiIn" class="up">0</b><small>건</small><b id="kpiOut" class="down sep">0</b><small>건</small></span></div>
-  <div class="kpi"><span class="kpi-label">마지막 실사</span><span class="kpi-value"><b id="kpiLast">—</b></span></div>
+  <div class="kpi" id="kpiMismatchCard"><span class="kpi-label">장부-실사 불일치</span><span class="kpi-value"><b id="kpiMismatch">0</b><small>개 품목</small><small id="kpiPending" class="kpi-note"></small></span></div>
 </section>
 
 <main class="layout">
@@ -79,6 +79,8 @@
             <option value="left">꽂기 ← (오른쪽부터)</option>
           </select></label>
           <label>알림 기준 (% 미만)<input id="inThreshold" type="number" min="1" max="99" value="35"></label>
+          <label>최대 수량 <small>(장부 비교 · 선택)</small><input id="inCapacity" type="number" min="1" max="999" placeholder="비우면 %만 관리"></label>
+          <label>허용 오차 (±개)<input id="inTolerance" type="number" min="0" max="99" value="1"></label>
         </div>
         <p id="zfHint" class="zf-hint">재고가 쌓이는 영역을 드래그하세요. 아래쪽 경계 = 0%, 위쪽 경계 = 100%</p>
       </form>
@@ -106,6 +108,7 @@
         <div class="tabs" id="eventTabs">
           <button class="tab active" data-filter="all">전체</button>
           <button class="tab" data-filter="flow">입출고</button>
+          <button class="tab" data-filter="ledger">장부</button>
           <button class="tab" data-filter="alert">알림</button>
         </div>
       </div>
@@ -136,11 +139,27 @@
       <svg class="zc-spark" viewBox="0 0 120 34" preserveAspectRatio="none"></svg>
     </div>
     <div class="zc-bar"><i class="zc-fill"></i><i class="zc-tick"></i></div>
+    <div class="zc-ledger hidden">
+      <div class="zl-row">
+        <span class="zl-text"></span>
+        <span class="zl-pill"></span>
+      </div>
+      <div class="zl-actions">
+        <input type="number" class="zl-qty" min="0" max="999" value="1" aria-label="전표 수량">
+        <button class="btn small zl-in" title="입고 전표 등록">입고</button>
+        <button class="btn small zl-out" title="출고 전표 등록">출고</button>
+        <button class="btn small zl-set" title="입력한 수량으로 장부 설정">장부 설정</button>
+        <button class="btn small zl-adjust" title="장부를 현재 실사 수량으로 맞춤">재고 조정</button>
+      </div>
+    </div>
     <div class="zc-foot">
       <span class="zc-meta"></span>
       <div class="zc-actions">
         <label class="zc-thr">기준<input type="number" min="1" max="99"><span>%</span></label>
         <button class="btn small zc-measure">실사</button>
+        <button class="icon-btn zc-ledgerset" aria-label="장부 비교 설정" title="장부 비교 설정 (최대 수량·허용 오차)">
+          <svg viewBox="0 0 16 16"><path d="M3 2.5h7.5L13 5v8.5H3z M10.5 2.5V5H13 M5.5 8h5 M5.5 10.5h5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round"/></svg>
+        </button>
         <button class="icon-btn zc-move" aria-label="구역 위치 다시 지정" title="구역 위치 다시 지정 (카메라가 움직였을 때)">
           <svg viewBox="0 0 16 16"><path d="M8 1.5v13M1.5 8h13M8 1.5 6 3.5M8 1.5l2 2M8 14.5l-2-2M8 14.5l2-2M1.5 8l2-2M1.5 8l2 2M14.5 8l-2-2M14.5 8l-2 2" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>

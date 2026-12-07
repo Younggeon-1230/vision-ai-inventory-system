@@ -81,3 +81,28 @@ def test_upload_and_threshold(client):
     assert res.get_json()["zone"]["alert_active"]
     assert client.patch(f"/api/zones/{zid}", json={"alert_threshold": 150}).status_code == 400
     assert client.patch("/api/zones/9999", json={"alert_threshold": 40}).status_code == 404
+
+
+def test_ledger_api(client):
+    client.post("/frame", data=jpeg(scene(180)), content_type="image/jpeg")
+    zone = client.post(
+        "/api/zones", json={"name": "A4 용지", "prompt": "book", **ROI, "alert_threshold": 15, "capacity": 10}
+    ).get_json()["zone"]
+    assert zone["ledger"]["state"] == "unset" and zone["ledger"]["observed_qty"] == 6
+    zid = zone["id"]
+
+    res = client.post(f"/api/zones/{zid}/ledger", json={"kind": "set", "qty": 9})
+    assert res.status_code == 200 and res.get_json()["zone"]["ledger"]["book_qty"] == 9
+    assert client.post(f"/api/zones/{zid}/ledger", json={"kind": "out", "qty": 99}).status_code == 400
+    assert client.post("/api/zones/9999/ledger", json={"kind": "in", "qty": 1}).status_code == 404
+
+    st = client.get("/api/status").get_json()  # 기본 유예 60초 → 아직 확인 중
+    assert st["zones"][0]["ledger"]["state"] == "pending" and st["mismatches"] == []
+
+    client.post(f"/api/zones/{zid}/ledger", json={"kind": "adjust"})
+    txns = client.get(f"/api/zones/{zid}/transactions").get_json()["transactions"]
+    assert [t["kind"] for t in txns] == ["adjust", "set"]
+
+    res = client.patch(f"/api/zones/{zid}", json={"capacity": 12, "tolerance": 2})
+    assert res.get_json()["zone"]["capacity"] == 12 and res.get_json()["zone"]["tolerance"] == 2
+    assert client.patch(f"/api/zones/{zid}", json={}).status_code == 400

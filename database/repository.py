@@ -28,8 +28,15 @@ class Repository:
     def _migrate(self) -> None:
         """예전 DB 파일에 새 칼럼을 추가한다 (기존 기록은 그대로 둔다)."""
         cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(zones)").fetchall()}
-        if "direction" not in cols:
-            self._conn.execute("ALTER TABLE zones ADD COLUMN direction TEXT NOT NULL DEFAULT 'up'")
+        added = {
+            "direction": "TEXT NOT NULL DEFAULT 'up'",
+            "capacity": "INTEGER",
+            "book_qty": "INTEGER",
+            "tolerance": "INTEGER NOT NULL DEFAULT 1",
+        }
+        for name, ddl in added.items():
+            if name not in cols:
+                self._conn.execute(f"ALTER TABLE zones ADD COLUMN {name} {ddl}")
 
     def close(self) -> None:
         with self._lock:
@@ -47,12 +54,22 @@ class Repository:
 
     # ---- zones ---------------------------------------------------------
     def create_zone(
-        self, name: str, prompt: str, x: int, y: int, w: int, h: int, alert_threshold: float, direction: str = "up"
+        self,
+        name: str,
+        prompt: str,
+        x: int,
+        y: int,
+        w: int,
+        h: int,
+        alert_threshold: float,
+        direction: str = "up",
+        capacity: int | None = None,
+        tolerance: int = 1,
     ) -> int:
         cur = self._execute(
-            "INSERT INTO zones (name, prompt, x, y, w, h, alert_threshold, direction, created_at)"
-            " VALUES (?,?,?,?,?,?,?,?,?)",
-            (name, prompt, x, y, w, h, alert_threshold, direction, now_iso()),
+            "INSERT INTO zones (name, prompt, x, y, w, h, alert_threshold, direction, capacity, tolerance, created_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (name, prompt, x, y, w, h, alert_threshold, direction, capacity, tolerance, now_iso()),
         )
         return int(cur.lastrowid)
 
@@ -65,6 +82,12 @@ class Repository:
 
     def deactivate_zone(self, zone_id: int) -> None:
         self._execute("UPDATE zones SET active = 0 WHERE id = ?", (zone_id,))
+
+    def update_ledger_settings(self, zone_id: int, capacity: int | None, tolerance: int) -> None:
+        self._execute("UPDATE zones SET capacity = ?, tolerance = ? WHERE id = ?", (capacity, tolerance, zone_id))
+
+    def update_book_qty(self, zone_id: int, qty: int | None) -> None:
+        self._execute("UPDATE zones SET book_qty = ? WHERE id = ?", (qty, zone_id))
 
     def update_zone_rect(self, zone_id: int, x: int, y: int, w: int, h: int) -> None:
         self._execute("UPDATE zones SET x = ?, y = ?, w = ?, h = ? WHERE id = ?", (x, y, w, h, zone_id))
@@ -100,6 +123,20 @@ class Repository:
         return self._query(
             "SELECT * FROM measurements WHERE zone_id = ? ORDER BY id DESC LIMIT ?", (zone_id, limit)
         )
+
+    # ---- ledger transactions -------------------------------------------
+    def add_transaction(
+        self, zone_id: int, kind: str, qty: int, book_before: int | None, book_after: int, memo: str = ""
+    ) -> int:
+        cur = self._execute(
+            "INSERT INTO transactions (zone_id, kind, qty, book_before, book_after, memo, created_at)"
+            " VALUES (?,?,?,?,?,?,?)",
+            (zone_id, kind, qty, book_before, book_after, memo or None, now_iso()),
+        )
+        return int(cur.lastrowid)
+
+    def transactions(self, zone_id: int, limit: int = 50) -> list[dict]:
+        return self._query("SELECT * FROM transactions WHERE zone_id = ? ORDER BY id DESC LIMIT ?", (zone_id, limit))
 
     # ---- events --------------------------------------------------------
     def add_event(

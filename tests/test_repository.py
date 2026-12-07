@@ -4,7 +4,7 @@ from database.repository import Repository
 
 
 def test_old_database_gets_direction_column(tmp_path):
-    """오늘 이전에 만든 runtime DB(direction 칼럼 없음)도 그대로 열린다."""
+    """예전 runtime DB(direction·장부 칼럼, transactions 테이블 없음)도 그대로 열린다."""
     db = tmp_path / "old.db"
     con = sqlite3.connect(db)
     con.execute(
@@ -18,5 +18,8 @@ def test_old_database_gets_direction_column(tmp_path):
     con.close()
 
     repo = Repository(db)
-    assert repo.active_zones()[0]["direction"] == "up"
+    zone = repo.active_zones()[0]
+    assert zone["direction"] == "up" and zone["capacity"] is None and zone["book_qty"] is None
+    assert zone["tolerance"] == 1
+    assert repo.transactions(zone["id"]) == []
     repo.close()

@@ -190,6 +190,8 @@
     video.pause();
     video.currentTime = 0;
     source = "video";
+    $("videoSeek").max = video.duration || 0;
+    updateVideoTime();
     still.classList.add("hidden");
     video.classList.remove("hidden");
     $("btnCamera").textContent = "카메라 켜기";
@@ -210,11 +212,27 @@
   video.addEventListener("play", updatePlayButton);
   video.addEventListener("pause", updatePlayButton);
   video.addEventListener("ended", () => { updatePlayButton(); if (source === "video") setMessage("동영상 재생이 끝났습니다."); });
-  video.addEventListener("timeupdate", () => {
+  // 진행 막대: 드래그하는 동안에는 timeupdate가 막대를 되돌리지 않는다. 재생 상태는 건드리지 않는다.
+  let seeking = false;
+  function updateVideoTime() {
     if (source !== "video" || !video.duration) return;
     const f = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
-    $("videoTime").textContent = `${f(video.currentTime)} / ${f(video.duration)}`;
+    const t = seeking ? Number($("videoSeek").value) : video.currentTime;
+    if (!seeking) $("videoSeek").value = video.currentTime;
+    $("videoTime").textContent = `${f(t)} / ${f(video.duration)}`;
+  }
+  video.addEventListener("timeupdate", updateVideoTime);
+  video.addEventListener("seeked", updateVideoTime);
+  $("videoSeek").addEventListener("pointerdown", () => { seeking = true; });
+  $("videoSeek").addEventListener("input", () => {
+    seeking = true;
+    video.currentTime = Number($("videoSeek").value);
+    updateVideoTime();
   });
+  const endSeek = () => { seeking = false; updateVideoTime(); };
+  $("videoSeek").addEventListener("change", endSeek);
+  $("videoSeek").addEventListener("pointerup", endSeek);
+  $("videoSeek").addEventListener("pointercancel", endSeek);
 
   // ------------------------------------------------------------ zone add
   function renderPresets() {
@@ -228,6 +246,7 @@
 
   function setZoneMode(on, relocate = null) {
     zoneMode = on;
+    $("stageAlerts").classList.toggle("hidden", on);
     relocateId = on ? relocate : null;
     overlay.classList.toggle("drawing", on);
     $("btnZone").classList.toggle("active", on && !relocateId);
@@ -698,9 +717,19 @@
   }
 
   function renderAlerts(alerts, mismatches) {
+    const zoneOf = (id) => (status?.zones || []).find((z) => z.id === id);
+    const mismatchLine = (a) => {
+      const z = zoneOf(a.zone_id);
+      const d = z?.ledger?.diff;
+      return `⚠ ${z ? z.name : "구역"} · 장부 불일치${d == null ? "" : ` (${d > 0 ? "+" : d < 0 ? "−" : ""}${Math.abs(d)}개)`}`;
+    };
+    const lowLine = (a) => {
+      const z = zoneOf(a.zone_id);
+      return `⚠ ${z ? z.name : "구역"} · 재고 부족${z ? ` (${z.alert_threshold}% 미만)` : ""}`;
+    };
     const html =
-      mismatches.map((a) => `<div class="stage-alert mismatch"><strong>장부 불일치</strong><span>${escapeHtml(a.message)}</span></div>`).join("") +
-      alerts.map((a) => `<div class="stage-alert"><strong>재고 부족</strong><span>${escapeHtml(a.message)}</span></div>`).join("");
+      mismatches.map((a) => `<div class="stage-alert mismatch" title="${escapeHtml(a.message)}">${escapeHtml(mismatchLine(a))}</div>`).join("") +
+      alerts.map((a) => `<div class="stage-alert" title="${escapeHtml(a.message)}">${escapeHtml(lowLine(a))}</div>`).join("");
     if ($("stageAlerts").dataset.html !== html) { $("stageAlerts").innerHTML = html; $("stageAlerts").dataset.html = html; }
     const now = new Set([...alerts.map((a) => `a${a.zone_id}`), ...mismatches.map((a) => `m${a.zone_id}`)]);
     if ([...now].some((id) => !knownAlerts.has(id))) beep();

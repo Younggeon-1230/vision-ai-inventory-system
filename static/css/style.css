@@ -131,6 +131,24 @@ b { font-weight: 700; }
 .zf-grid input:focus, .zf-grid select:focus, .zc-thr input:focus { outline: 2px solid rgba(43, 92, 138, .35); border-color: var(--navy); }
 .zf-hint { margin-top: 10px; font-size: 12px; color: var(--navy); background: var(--soft); padding: 7px 10px; border-radius: 8px; }
 
+.cand-form { width: 380px; max-height: calc(100% - 28px); overflow-y: auto; }
+.cand-list { display: flex; flex-direction: column; gap: 8px; }
+.cand-row { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; background: #fff; }
+.cand-row.off { opacity: .55; }
+.cand-check { display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 700; cursor: pointer; }
+.cand-check i { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.cand-check small { margin-left: auto; font-weight: 600; color: var(--muted); }
+.cand-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 8px; margin-top: 7px; }
+.cand-grid input, .cand-grid select { min-width: 0; width: 100%; font: inherit; font-size: 13px; color: var(--ink); padding: 5px 8px; border: 1px solid var(--line-strong); border-radius: 7px; background: #fff; }
+.cand-actions { display: flex; gap: 6px; margin-top: 10px; }
+.scan-line { position: absolute; left: 0; right: 0; top: 0; height: 70px; z-index: 1; pointer-events: none;
+  background: linear-gradient(to bottom, rgba(156, 195, 230, 0), rgba(156, 195, 230, .45)); border-bottom: 2px solid #CFE3F5; animation: scanDown 1.6s linear infinite; }
+.scan-badge { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 2; display: flex; align-items: center; gap: 10px; padding: 10px 18px;
+  border-radius: 999px; background: rgba(15, 27, 41, .88); color: #fff; font-size: 15px; font-weight: 700; pointer-events: none; }
+.scan-badge i { width: 10px; height: 10px; border-radius: 50%; background: #9CC3E6; animation: pulse 1s infinite; }
+.scan-line.hidden, .scan-badge.hidden { display: none; }
+@keyframes scanDown { from { top: -70px; } to { top: 100%; } }
+
 .stage-alerts { position: absolute; left: 14px; top: 14px; display: flex; flex-direction: column; gap: 4px; max-width: 45%; }
 .stage-alerts.hidden { display: none; }
 .stage-alert { display: block; padding: 4px 10px; border-radius: 8px; background: rgba(255, 247, 232, .85); border: 1px solid var(--amber-line);

@@ -49,6 +49,7 @@
       <button id="btnCamera" class="btn primary">카메라 켜기</button>
       <button id="btnZone" class="btn" disabled>+ 구역 추가</button>
       <button id="btnMeasure" class="btn" disabled>전체 실사</button>
+      <button id="btnAutoDetect" class="btn" disabled title="화면에서 비품 목록의 품목을 AI(SAM 3)로 찾아 구역을 추천합니다">자동 인식</button>
       <label class="btn ghost">사진 업로드<input id="fileInput" type="file" accept="image/*" hidden></label>
       <label class="btn ghost">동영상 불러오기<input id="videoInput" type="file" accept="video/*" hidden></label>
       <span id="videoControls" class="video-controls hidden">
@@ -79,10 +80,23 @@
             <option value="right">꽂기 → (왼쪽부터)</option>
             <option value="left">꽂기 ← (오른쪽부터)</option>
           </select></label>
-          <label>알림 기준 (% 미만)<input id="inThreshold" type="number" min="1" max="99" value="35"></label>
+          <label>알림 기준 (% 미만)<input id="inThreshold" type="number" min="1" max="99" value="25"></label>
         </div>
         <p id="zfHint" class="zf-hint">재고가 쌓이는 영역을 드래그하세요. 아래쪽 경계 = 0%, 위쪽 경계 = 100%</p>
       </form>
+
+      <div id="candForm" class="zone-form cand-form hidden">
+        <div class="zf-head"><b>AI 추천 구역</b><button type="button" id="candClose" class="icon-btn" aria-label="닫기">×</button></div>
+        <div id="candList" class="cand-list"></div>
+        <p id="candEmpty" class="zf-hint hidden">품목을 찾지 못했습니다. 화면을 멈춘 위치를 바꾸거나 [+ 구역 추가]로 직접 지정하세요.</p>
+        <div class="cand-actions">
+          <button type="button" id="candRegister" class="btn primary small">모두 등록</button>
+          <button type="button" id="candRetry" class="btn small">다시 찾기</button>
+          <button type="button" id="candCancel" class="btn small">취소</button>
+        </div>
+      </div>
+      <div id="scanLine" class="scan-line hidden"></div>
+      <div id="scanBadge" class="scan-badge hidden"><i></i>AI가 품목을 찾는 중…</div>
 
       <div id="relocateHint" class="relocate-hint hidden">
         <b id="relocateName"></b> 구역을 화면에서 다시 드래그하세요 · 이름·기준·기록은 그대로 유지됩니다

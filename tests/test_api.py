@@ -129,3 +129,70 @@ def test_ledger_start_api(client):
 
     off = client.patch(f"/api/zones/{zid}", json={"capacity": None}).get_json()["zone"]  # 장부 끄기
     assert off["ledger"]["state"] == "off"
+
+
+# ---------------------------------------------------------------- 자동 품목 인식
+class FakeSam3:
+    """detect만 흉내 내는 세그멘터 (배경차이 로직을 그대로 쓰면서 SAM 3인 척한다)."""
+
+    name = "sam3"
+    score_threshold = 0.4
+
+    def __init__(self, inner, detections):
+        self._inner, self.detections, self.calls = inner, detections, []
+
+    def detect(self, frame, prompts):
+        self.calls.append(list(prompts))
+        return {p: self.detections.get(p, []) for p in prompts}
+
+    def __getattr__(self, item):
+        return getattr(self._inner, item)
+
+
+def test_catalog_api(client):
+    items = client.get("/api/catalog").get_json()["items"]
+    assert [i["name"] for i in items][:2] == ["A4 용지", "노트"]
+    assert all({"name", "prompt", "direction", "threshold"} <= set(i) for i in items)
+
+
+def test_auto_detect_requires_sam3(client):
+    res = client.post("/api/auto-detect")
+    assert res.status_code == 409 and "SAM 3" in res.get_json()["error"]
+    client.post("/frame", data=jpeg(scene(200)), content_type="image/jpeg")
+    assert client.post("/api/auto-detect").status_code == 409
+
+
+def test_auto_detect_needs_frame(client):
+    mon = client.application.extensions["monitor"]
+    mon.segmenter = FakeSam3(mon.segmenter, {})
+    res = client.post("/api/auto-detect")
+    assert res.status_code == 409 and "화면" in res.get_json()["error"]
+
+
+def test_auto_detect_builds_candidates_and_skips_existing_names(client):
+    mon = client.application.extensions["monitor"]
+    client.post("/frame", data=jpeg(scene(200)), content_type="image/jpeg")
+    fake = FakeSam3(mon.segmenter, {"book": [(250.0, 200.0, 390.0, 400.0, 0.82)], "paper cup": [(40.0, 100.0, 120.0, 300.0, 0.7)]})
+    mon.segmenter = fake
+    res = client.post("/api/auto-detect")
+    assert res.status_code == 200, res.get_json()
+    body = res.get_json()
+    names = [c["name"] for c in body["candidates"]]
+    assert names == ["A4 용지", "종이컵"] and "elapsed_ms" in body
+    a4 = body["candidates"][0]
+    assert a4["y"] + a4["h"] == 400 and a4["h"] == 250 and a4["score"] == 0.82
+    assert len(fake.calls) == 1 and "spiral binding" in fake.calls[0]
+
+    # 이미 같은 이름의 구역이 있으면 후보에서 빠진다 (등록은 기존 POST /api/zones)
+    reg = client.post("/api/zones", json={"name": "A4 용지", "prompt": "book", **ROI, "alert_threshold": 25})
+    assert reg.status_code == 200
+    body = client.post("/api/auto-detect").get_json()
+    assert [c["name"] for c in body["candidates"]] == ["종이컵"]
+
+
+def test_auto_detect_nothing_found(client):
+    mon = client.application.extensions["monitor"]
+    client.post("/frame", data=jpeg(scene(200)), content_type="image/jpeg")
+    mon.segmenter = FakeSam3(mon.segmenter, {})
+    res = client.post("/api/auto-detect")
+    assert res.status_code == 200 and res.get_json()["candidates"] == []

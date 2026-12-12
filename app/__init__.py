@@ -17,6 +17,7 @@ from flask import Flask, abort, jsonify, render_template, request, send_from_dir
 from database.repository import Repository
 from vision.segmenters import BackgroundSegmenter, create_segmenter
 
+from .catalog import CATALOG
 from .monitor import ZoneMonitor, settings_from_env
 
 log = logging.getLogger(__name__)
@@ -139,6 +140,20 @@ def create_app(config: dict | None = None) -> Flask:
         if holder.status == "loading":
             return error("SAM 3 모델을 불러오는 중입니다. 잠시 후 다시 시도하세요.", 409)
         return None
+
+    @app.get("/api/catalog")
+    def catalog():
+        return jsonify({"items": CATALOG})
+
+    @app.post("/api/auto-detect")
+    def auto_detect():
+        if (busy := model_busy()) is not None:
+            return busy
+        try:
+            result = monitor.auto_detect()
+        except RuntimeError as exc:
+            return error(str(exc), 409)
+        return jsonify({"ok": True, **result})
 
     @app.post("/api/zones")
     def create_zone():

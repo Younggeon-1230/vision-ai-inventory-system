@@ -179,6 +179,32 @@ class Sam3Segmenter:
             scores=[round(float(s), 3) for s in scores],
         )
 
+    def detect(self, frame_bgr: np.ndarray, prompts: list[str]) -> dict[str, list[tuple]]:
+        """화면 전체에서 프롬프트별 인스턴스 박스를 찾는다 (자동 품목 인식용).
+
+        잘라내지 않은 전체 프레임을 넣고, 이미지 설정(set_image)은 한 번만 한 뒤 프롬프트만 바꿔
+        여러 번 실행한다 (프로세서가 이미지 특징을 state에 보관한다).
+        반환: {프롬프트: [(x1, y1, x2, y2, score), ...]}  (프레임 픽셀 좌표, score_threshold 이상만)
+        """
+        from PIL import Image
+
+        self.load()
+        rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+        found: dict[str, list[tuple]] = {}
+        with self._lock, self._autocast():
+            state = self._processor.set_image(Image.fromarray(rgb))
+            for prompt in prompts:
+                output = self._processor.set_text_prompt(state=state, prompt=prompt)
+                boxes = _to_numpy(output.get("boxes"))
+                scores = _to_numpy(output.get("scores"))
+                rows: list[tuple] = []
+                if boxes is not None and boxes.size and scores is not None:
+                    for (x1, y1, x2, y2), s in zip(boxes.reshape(-1, 4), scores.reshape(-1)):
+                        if s >= self.score_threshold:
+                            rows.append((float(x1), float(y1), float(x2), float(y2), float(s)))
+                found[prompt] = rows
+        return found
+
 
 def sam3_autocast_dtype():
     """SAM 3 autocast 정밀도를 고른다.

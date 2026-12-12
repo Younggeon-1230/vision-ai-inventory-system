@@ -36,6 +36,11 @@
   let relocateId = null; // 위치를 다시 지정할 구역 (null이면 새 구역 추가)
   let zoneDrag = null; // 등록된 구역을 끌어 조정하는 중: { id, mode, orig, cur, sx, sy, saving }
   let hoverZoneId = null; // 마우스가 올라가 있는 구역 (손잡이 표시용)
+  let candidates = null; // AI 추천 후보 (null = 후보 창 닫힘, [] = 찾지 못함)
+  let detecting = false; // 자동 인식 실행 중
+  let registering = false; // 후보 등록 중
+  let videoSerial = 0, autoDetectedFor = 0, videoPlayed = false; // 영상마다 자동 인식은 한 번만, 재생 후 멈췄을 때만
+  const CAND_COLORS = ["#E5484D", "#2E9E5B", "#E5822E", "#A34BC8", "#1F9FCB", "#8A8A1A"];
   let status = null;
   let eventFilter = "all";
   let lastEventId = null; // 새 이벤트 토스트용
@@ -101,7 +106,8 @@
   function updateButtons() {
     const hasMedia = !!source;
     const zones = status?.zones || [];
-    $("btnZone").disabled = !hasMedia || zones.length >= (status?.max_zones || 6);
+    $("btnZone").disabled = !hasMedia || zones.length >= (status?.max_zones || 6) || candActive();
+    $("btnAutoDetect").disabled = !(hasMedia && sam3Ready() && !zoneMode && !candActive());
     $("btnMeasure").disabled = !(hasMedia && zones.length);
     $("stagePlaceholder").classList.toggle("hidden", hasMedia);
     $("liveTag").classList.toggle("hidden", source !== "camera" && source !== "video");
@@ -182,6 +188,9 @@
   // 휴대폰으로 찍은 영상을 웹캠 대신 재생한다. 재생 중인 화면을 웹캠과 똑같이 서버로 보낸다.
   // 첫 화면에서 멈춘 상태로 불러오므로, 구역을 먼저 지정한 뒤 [재생]을 누르면 된다.
   async function loadVideo(file) {
+    videoSerial += 1;
+    videoPlayed = false;
+    if (candidates !== null || detecting) { candidates = null; syncCand(); }
     if (source) stopCamera();
     video.srcObject = null;
     video.src = URL.createObjectURL(file);
@@ -211,8 +220,12 @@
   $("videoInput").addEventListener("change", (e) => { if (e.target.files[0]) loadVideo(e.target.files[0]); e.target.value = ""; });
   $("btnPlay").addEventListener("click", () => (video.paused ? video.play() : video.pause()));
   $("btnRewind").addEventListener("click", () => { video.pause(); video.currentTime = 0; });
-  video.addEventListener("play", updatePlayButton);
-  video.addEventListener("pause", updatePlayButton);
+  video.addEventListener("play", () => {
+    updatePlayButton();
+    videoPlayed = true;
+    if (candidates !== null && !detecting && !registering) { candidates = null; syncCand(); } // 화면이 바뀌므로 후보를 지운다
+  });
+  video.addEventListener("pause", () => { updatePlayButton(); maybeAutoDetect(); });
   video.addEventListener("ended", () => { updatePlayButton(); if (source === "video") setMessage("동영상 재생이 끝났습니다."); });
   // 진행 막대: 드래그하는 동안에는 timeupdate가 막대를 되돌리지 않는다. 재생 상태는 건드리지 않는다.
   let seeking = false;
@@ -236,6 +249,132 @@
   $("videoSeek").addEventListener("pointerup", endSeek);
   $("videoSeek").addEventListener("pointercancel", endSeek);
 
+  // ------------------------------------------------------------ 자동 품목 인식 (SAM 3)
+  const candActive = () => candidates !== null || detecting;
+  const sam3Ready = () => status?.segmenter?.active === "sam3" && status.segmenter.status !== "loading";
+
+  function syncStageAlerts() {
+    $("stageAlerts").classList.toggle("hidden", zoneMode || candActive());
+  }
+
+  function syncCand() {
+    $("scanLine").classList.toggle("hidden", !detecting);
+    $("scanBadge").classList.toggle("hidden", !detecting);
+    const show = candidates !== null && !detecting;
+    $("candForm").classList.toggle("hidden", !show);
+    if (show) renderCandidates();
+    hoverZoneId = null;
+    overlay.style.cursor = "";
+    syncStageAlerts();
+    updateButtons();
+  }
+
+  function renderCandidates() {
+    const list = candidates || [];
+    $("candEmpty").classList.toggle("hidden", list.length > 0);
+    $("candRegister").classList.toggle("hidden", list.length === 0);
+    $("candList").innerHTML = list.map((c, i) => `
+      <div class="cand-row${c.checked === false ? " off" : ""}" data-i="${i}">
+        <label class="cand-check"><input type="checkbox" class="c-on"${c.checked === false ? "" : " checked"}>
+          <i style="background:${CAND_COLORS[i % CAND_COLORS.length]}"></i>${escapeHtml(c.name)}<small>점수 ${Number(c.score).toFixed(2)} · ${c.instances}개 인식</small></label>
+        <div class="cand-grid">
+          <input class="c-name" value="${escapeHtml(c.name)}" aria-label="품목 이름">
+          <input class="c-prompt" value="${escapeHtml(c.prompt)}" aria-label="인식 프롬프트 (영어)">
+          <select class="c-dir" aria-label="측정 방향">
+            ${Object.entries(DIR_TEXT).map(([v, t]) => `<option value="${v}"${v === c.direction ? " selected" : ""}>${t}</option>`).join("")}
+          </select>
+          <input class="c-thr" type="number" min="1" max="99" value="${escapeHtml(c.threshold)}" aria-label="알림 기준 (% 미만)">
+        </div>
+      </div>`).join("");
+  }
+
+  $("candList").addEventListener("input", (e) => {
+    const row = e.target.closest(".cand-row");
+    const c = row && candidates?.[Number(row.dataset.i)];
+    if (!c) return;
+    if (e.target.classList.contains("c-on")) { c.checked = e.target.checked; row.classList.toggle("off", !e.target.checked); }
+    else if (e.target.classList.contains("c-name")) c.name = e.target.value;
+    else if (e.target.classList.contains("c-prompt")) c.prompt = e.target.value;
+    else if (e.target.classList.contains("c-dir")) c.direction = e.target.value;
+    else if (e.target.classList.contains("c-thr")) c.threshold = e.target.value;
+  });
+
+  async function runAutoDetect() {
+    if (!source || detecting || registering || zoneMode || zoneDrag) return;
+    if (source === "video") autoDetectedFor = videoSerial;
+    detecting = true;
+    candidates = null;
+    syncCand();
+    setMessage("AI가 품목을 찾는 중...");
+    try {
+      const data = await api("/api/auto-detect", { method: "POST" });
+      candidates = data.candidates.map((c) => ({ ...c, checked: true }));
+      setMessage(candidates.length
+        ? `AI가 품목 ${candidates.length}개를 찾았습니다 (${(data.elapsed_ms / 1000).toFixed(1)}초) · 확인 후 [모두 등록]을 누르세요`
+        : "품목을 찾지 못했습니다.");
+    } catch (err) {
+      candidates = null;
+      setMessage(err.message, true);
+    } finally {
+      detecting = false;
+      syncCand();
+    }
+  }
+
+  // 재생한 뒤 사용자가 멈췄고, 구역이 없고, 이 영상에서 아직 자동 인식을 안 했으면 한 번 실행한다.
+  function maybeAutoDetect() {
+    const ready = () => source === "video" && video.paused && !video.ended && !candActive() && !zoneMode && !zoneDrag
+      && autoDetectedFor !== videoSerial && !(status?.zones || []).length && sam3Ready();
+    if (!videoPlayed || video.currentTime < 0.1 || !ready()) return; // 처음 불러온 0초 화면·[처음으로]에서는 실행하지 않는다
+    const serial = videoSerial;
+    setTimeout(() => { if (serial === videoSerial && ready()) runAutoDetect(); }, 500); // 멈춘 화면이 서버에 올라갈 시간을 준다
+  }
+
+  async function registerCandidates() {
+    if (registering || !candidates) return;
+    const picks = candidates.filter((c) => c.checked !== false);
+    if (!picks.length) { setMessage("등록할 후보를 선택하세요.", true); return; }
+    registering = true;
+    $("candRegister").disabled = $("candRetry").disabled = $("candCancel").disabled = true;
+    setMessage(`구역 ${picks.length}개 등록 후 초기 실사 중...`);
+    let ok = 0;
+    const failed = [];
+    for (const c of picks) {
+      try {
+        await api("/api/zones", { method: "POST", json: {
+          name: c.name.trim(), prompt: c.prompt.trim(), direction: c.direction, alert_threshold: Number(c.threshold),
+          x: c.x, y: c.y, w: c.w, h: c.h,
+        } });
+        ok += 1;
+      } catch (err) {
+        failed.push({ c, text: `${c.name}: ${err.message}` });
+      }
+    }
+    registering = false;
+    $("candRegister").disabled = $("candRetry").disabled = $("candCancel").disabled = false;
+    candidates = failed.length ? failed.map((f) => f.c) : null; // 실패한 후보만 남겨 고칠 수 있게 한다
+    syncCand();
+    try { await refreshStatus(); } catch (_) { /* 다음 갱신에서 반영 */ }
+    if (failed.length) setMessage(`${ok}개 등록, ${failed.length}개 실패 · ${failed.map((f) => f.text).join(" / ")}`, true);
+    else setMessage(`AI 추천 구역 ${ok}개를 등록했습니다 · 손잡이로 미세 조정할 수 있습니다`);
+  }
+
+  async function loadCatalog() {
+    try {
+      const data = await api("/api/catalog");
+      const caps = Object.fromEntries(PRESETS.map((p) => [p.name, p.capacity]));
+      PRESETS.splice(0, PRESETS.length, ...data.items.map((i) => ({ ...i, capacity: caps[i.name] ?? "" })));
+      renderPresets();
+    } catch (_) { /* 목록을 못 받으면 기본 프리셋을 그대로 쓴다 */ }
+  }
+
+  $("btnAutoDetect").addEventListener("click", runAutoDetect);
+  $("candRetry").addEventListener("click", runAutoDetect);
+  $("candRegister").addEventListener("click", registerCandidates);
+  const closeCandidates = () => { if (registering) return; candidates = null; syncCand(); setMessage(""); };
+  $("candCancel").addEventListener("click", closeCandidates);
+  $("candClose").addEventListener("click", closeCandidates);
+
   // ------------------------------------------------------------ zone add
   function renderPresets() {
     $("presets").innerHTML = PRESETS.map((p, i) => `<button type="button" class="preset" data-i="${i}">${p.name} · ${p.prompt}${p.direction === "up" ? "" : " · 꽂기"}</button>`).join("");
@@ -247,11 +386,12 @@
   }
 
   function setZoneMode(on, relocate = null) {
+    if (on && candActive()) return;
     zoneMode = on;
     if (on && zoneDrag && !zoneDrag.saving) zoneDrag = null;
     hoverZoneId = null;
     overlay.style.cursor = "";
-    $("stageAlerts").classList.toggle("hidden", on);
+    syncStageAlerts();
     relocateId = on ? relocate : null;
     overlay.classList.toggle("drawing", on);
     $("btnZone").classList.toggle("active", on && !relocateId);
@@ -308,7 +448,7 @@
   // 마우스 위치(화면 좌표) 아래의 구역과 잡는 위치. 나중에 그려지는 구역이 우선한다.
   function hitTest(px, py) {
     const box = contentBox();
-    if (zoneMode || !box || !status || !status.frame_size) return null;
+    if (zoneMode || candActive() || !box || !status || !status.frame_size) return null;
     const zones = status.zones || [];
     for (let i = zones.length - 1; i >= 0; i--) {
       const z = zones[i];
@@ -563,6 +703,31 @@
         if (!zoneMode && !zoneDrag && z.id === hoverZoneId) drawHandles(sx, sy, sw, sh, color);
       }
       ctx.globalAlpha = 1;
+
+      (candidates || []).forEach((c, i) => {
+        if (c.checked === false) return;
+        const color = CAND_COLORS[i % CAND_COLORS.length];
+        const [cx, cy] = toScreen(c.x, c.y, box);
+        const cw = c.w * box.scale, ch = c.h * box.scale;
+        ctx.fillStyle = hexA(color, 0.14);
+        ctx.fillRect(cx, cy, cw, ch);
+        ctx.setLineDash([9, 6]);
+        ctx.lineDashOffset = -now / 50;
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2.5;
+        ctx.strokeRect(cx, cy, cw, ch);
+        ctx.setLineDash([]);
+        ctx.lineDashOffset = 0;
+        const label = `후보 · ${c.name} ${c.prompt} ${Number(c.score).toFixed(2)}`;
+        ctx.font = "700 13px Pretendard, 'Noto Sans KR', sans-serif";
+        const tw = ctx.measureText(label).width + 16;
+        const ly = cy - 28 < 0 ? cy + 4 : cy - 28;
+        ctx.fillStyle = color;
+        roundRect(cx, ly, tw, 24, 6);
+        ctx.fill();
+        ctx.fillStyle = "#fff";
+        ctx.fillText(label, cx + 8, ly + 17);
+      });
 
       if (zoneDrag) {
         const c = zoneDrag.cur;
@@ -967,10 +1132,12 @@
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
     if (zoneDrag && !zoneDrag.saving) { zoneDrag = null; overlay.style.cursor = ""; return; }
+    if (candidates !== null && !detecting && !registering) { candidates = null; syncCand(); return; }
     if (zoneMode) setZoneMode(false);
   });
 
   renderPresets();
+  loadCatalog();
   updateButtons();
   tickClock();
   setInterval(tickClock, 1000);

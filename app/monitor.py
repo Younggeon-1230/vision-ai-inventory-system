@@ -310,7 +310,7 @@ class ZoneMonitor:
         self.measure(zone_id, source="init")
         return rt.to_status()
 
-    def auto_detect(self) -> dict:
+    def auto_detect(self, fills: dict | None = None) -> dict:
         """최신 화면 전체에서 비품 목록의 품목을 찾아 구역 후보를 만든다 (SAM 3 전용). 구역은 만들지 않는다."""
         if not hasattr(self.segmenter, "detect"):
             raise RuntimeError("자동 인식은 SAM 3 모드에서만 쓸 수 있습니다.")
@@ -321,7 +321,7 @@ class ZoneMonitor:
         prompts = list(dict.fromkeys(item["prompt"] for item in CATALOG))
         detections = self.segmenter.detect(frame, prompts)
         existing = [z.name for z in self._zone_list()]
-        candidates = build_candidates(detections, CATALOG, frame.shape[1], frame.shape[0], existing)
+        candidates = build_candidates(detections, CATALOG, frame.shape[1], frame.shape[0], existing, fills=fills)
         return {"candidates": candidates, "elapsed_ms": int((time.perf_counter() - started) * 1000)}
 
     def relocate_zone(self, zone_id: int, x: int, y: int, w: int, h: int) -> dict:

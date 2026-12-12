@@ -149,8 +149,15 @@ def create_app(config: dict | None = None) -> Flask:
     def auto_detect():
         if (busy := model_busy()) is not None:
             return busy
+        body = request.get_json(force=True, silent=True) or {}
+        fills = body.get("fills") or {}
+        if not isinstance(fills, dict):
+            return error("fills는 {품목 이름: 비율(%)} 형태여야 합니다.")
+        for name, value in fills.items():
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not 30 <= value <= 100:
+                return error(f"'{name}'의 현재 재고 가정은 30~100% 사이의 숫자여야 합니다.")
         try:
-            result = monitor.auto_detect()
+            result = monitor.auto_detect(fills)
         except RuntimeError as exc:
             return error(str(exc), 409)
         return jsonify({"ok": True, **result})

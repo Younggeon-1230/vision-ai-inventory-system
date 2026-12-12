@@ -85,16 +85,6 @@
         <p id="zfHint" class="zf-hint">재고가 쌓이는 영역을 드래그하세요. 아래쪽 경계 = 0%, 위쪽 경계 = 100%</p>
       </form>
 
-      <div id="candForm" class="zone-form cand-form hidden">
-        <div class="zf-head"><b>AI 추천 구역</b><button type="button" id="candClose" class="icon-btn" aria-label="닫기">×</button></div>
-        <div id="candList" class="cand-list"></div>
-        <p id="candEmpty" class="zf-hint hidden">품목을 찾지 못했습니다. 화면을 멈춘 위치를 바꾸거나 [+ 구역 추가]로 직접 지정하세요.</p>
-        <div class="cand-actions">
-          <button type="button" id="candRegister" class="btn primary small">모두 등록</button>
-          <button type="button" id="candRetry" class="btn small">다시 찾기</button>
-          <button type="button" id="candCancel" class="btn small">취소</button>
-        </div>
-      </div>
       <div id="scanLine" class="scan-line hidden"></div>
       <div id="scanBadge" class="scan-badge hidden"><i></i>AI가 품목을 찾는 중…</div>
 
@@ -109,10 +99,21 @@
   </section>
 
   <aside class="side">
-    <section class="panel zones-panel">
+    <section id="zonesPanel" class="panel zones-panel">
       <div class="panel-head"><h2>품목 구역</h2><span class="head-right"><span id="zonesMeta" class="meta"></span><button id="btnClearZones" class="btn small danger hidden">모두 삭제</button></span></div>
       <div id="zoneList" class="zone-list"></div>
       <p id="zoneEmpty" class="empty">아직 구역이 없습니다. 카메라를 켠 뒤 <b>+ 구역 추가</b>로 품목별 영역을 지정하세요.</p>
+
+      <div id="candPanel" class="cand-panel hidden">
+        <div class="panel-head"><h2>AI 추천 구역</h2><span class="head-right"><span id="candBusy" class="meta hidden">갱신 중…</span><button type="button" id="candClose" class="icon-btn" aria-label="닫기">×</button></span></div>
+        <div id="candList" class="cand-list"></div>
+        <p id="candEmpty" class="zf-hint hidden">품목을 찾지 못했습니다. 화면을 멈춘 위치를 바꾸거나 [+ 구역 추가]로 직접 지정하세요.</p>
+        <div class="cand-actions">
+          <button type="button" id="candRegister" class="btn primary small">모두 등록</button>
+          <button type="button" id="candRetry" class="btn small">다시 찾기</button>
+          <button type="button" id="candCancel" class="btn small">취소</button>
+        </div>
+      </div>
     </section>
 
     <section class="panel events-panel">

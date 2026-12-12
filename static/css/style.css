@@ -131,14 +131,16 @@ b { font-weight: 700; }
 .zf-grid input:focus, .zf-grid select:focus, .zc-thr input:focus { outline: 2px solid rgba(43, 92, 138, .35); border-color: var(--navy); }
 .zf-hint { margin-top: 10px; font-size: 12px; color: var(--navy); background: var(--soft); padding: 7px 10px; border-radius: 8px; }
 
-.cand-form { width: 380px; max-height: calc(100% - 28px); overflow-y: auto; }
-.cand-list { display: flex; flex-direction: column; gap: 8px; }
+.cand-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.zones-panel.cand-mode > .panel-head, .zones-panel.cand-mode > .zone-list, .zones-panel.cand-mode > .empty { display: none !important; }
+.cand-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-right: 2px; }
 .cand-row { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; background: #fff; }
 .cand-row.off { opacity: .55; }
 .cand-check { display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 700; cursor: pointer; }
 .cand-check i { width: 10px; height: 10px; border-radius: 3px; flex: none; }
 .cand-check small { margin-left: auto; font-weight: 600; color: var(--muted); }
 .cand-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 8px; margin-top: 7px; }
+.cand-grid label { display: flex; flex-direction: column; gap: 2px; font-size: 11.5px; font-weight: 600; color: var(--muted); min-width: 0; }
 .cand-grid input, .cand-grid select { min-width: 0; width: 100%; font: inherit; font-size: 13px; color: var(--ink); padding: 5px 8px; border: 1px solid var(--line-strong); border-radius: 7px; background: #fff; }
 .cand-actions { display: flex; gap: 6px; margin-top: 10px; }
 .scan-line { position: absolute; left: 0; right: 0; top: 0; height: 70px; z-index: 1; pointer-events: none;

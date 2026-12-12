@@ -39,6 +39,7 @@
   let candidates = null; // AI 추천 후보 (null = 후보 창 닫힘, [] = 찾지 못함)
   let detecting = false; // 자동 인식 실행 중
   let registering = false; // 후보 등록 중
+  let fillTimer = null, refreshSeq = 0; // "현재 재고 가정" 입력 후 재계산 (디바운스, 늦게 온 응답 버리기)
   let videoSerial = 0, autoDetectedFor = 0, videoPlayed = false; // 영상마다 자동 인식은 한 번만, 재생 후 멈췄을 때만
   const CAND_COLORS = ["#E5484D", "#2E9E5B", "#E5822E", "#A34BC8", "#1F9FCB", "#8A8A1A"];
   let status = null;
@@ -261,7 +262,9 @@
     $("scanLine").classList.toggle("hidden", !detecting);
     $("scanBadge").classList.toggle("hidden", !detecting);
     const show = candidates !== null && !detecting;
-    $("candForm").classList.toggle("hidden", !show);
+    $("candPanel").classList.toggle("hidden", !show);
+    $("zonesPanel").classList.toggle("cand-mode", show);
+    if (!show) clearTimeout(fillTimer);
     if (show) renderCandidates();
     hoverZoneId = null;
     overlay.style.cursor = "";
@@ -278,12 +281,13 @@
         <label class="cand-check"><input type="checkbox" class="c-on"${c.checked === false ? "" : " checked"}>
           <i style="background:${CAND_COLORS[i % CAND_COLORS.length]}"></i>${escapeHtml(c.name)}<small>점수 ${Number(c.score).toFixed(2)} · ${c.instances}개 인식</small></label>
         <div class="cand-grid">
-          <input class="c-name" value="${escapeHtml(c.name)}" aria-label="품목 이름">
-          <input class="c-prompt" value="${escapeHtml(c.prompt)}" aria-label="인식 프롬프트 (영어)">
-          <select class="c-dir" aria-label="측정 방향">
+          <label>품목 이름<input class="c-name" value="${escapeHtml(c.name)}"></label>
+          <label>인식 프롬프트 (영어)<input class="c-prompt" value="${escapeHtml(c.prompt)}"></label>
+          <label>측정 방향<select class="c-dir">
             ${Object.entries(DIR_TEXT).map(([v, t]) => `<option value="${v}"${v === c.direction ? " selected" : ""}>${t}</option>`).join("")}
-          </select>
-          <input class="c-thr" type="number" min="1" max="99" value="${escapeHtml(c.threshold)}" aria-label="알림 기준 (% 미만)">
+          </select></label>
+          <label>알림 기준 (% 미만)<input class="c-thr" type="number" min="1" max="99" value="${escapeHtml(c.threshold)}"></label>
+          <label title="지금 재고가 구역의 몇 %를 차지한다고 볼지. 꽉 찬 품목은 100 (여유 공간 없음)">현재 재고 가정 (%)<input class="c-fill" type="number" min="30" max="100" value="${escapeHtml(c.assumed_fill)}"></label>
         </div>
       </div>`).join("");
   }
@@ -297,18 +301,63 @@
     else if (e.target.classList.contains("c-prompt")) c.prompt = e.target.value;
     else if (e.target.classList.contains("c-dir")) c.direction = e.target.value;
     else if (e.target.classList.contains("c-thr")) c.threshold = e.target.value;
+    else if (e.target.classList.contains("c-fill")) {
+      c.assumed_fill = e.target.value;
+      clearTimeout(fillTimer);
+      fillTimer = setTimeout(refreshCandidates, 500); // 값을 다 입력한 뒤 후보 구역만 다시 계산한다
+    }
   });
 
-  async function runAutoDetect() {
+  // 후보마다의 "현재 재고 가정" → {품목(카탈로그) 이름: 값}. 범위 밖이면 null.
+  function fillsOf(list) {
+    const fills = {};
+    for (const c of list) {
+      const v = Number(c.assumed_fill);
+      if (c.assumed_fill === "" || !(v >= 30 && v <= 100)) return null;
+      fills[c.catalogName] = v;
+    }
+    return fills;
+  }
+
+  // 현재 재고 가정을 바꿨을 때: 사용자가 고친 값(이름·프롬프트·방향·기준·체크)은 두고 위치·크기만 새로 받는다.
+  async function refreshCandidates() {
+    if (!candidates || detecting || registering) return;
+    const fills = fillsOf(candidates);
+    if (!fills) { setMessage("현재 재고 가정은 30~100% 사이로 입력하세요.", true); return; }
+    const mine = ++refreshSeq;
+    $("candBusy").classList.remove("hidden");
+    try {
+      const data = await api("/api/auto-detect", { method: "POST", json: { fills } });
+      if (mine !== refreshSeq || !candidates || registering) return; // 더 최근 요청이 있거나 창이 닫혔다
+      const old = new Map(candidates.map((c) => [c.catalogName, c]));
+      const next = data.candidates.map((n) => {
+        const c = old.get(n.name);
+        if (!c) return { ...n, checked: true, catalogName: n.name };
+        Object.assign(c, { x: n.x, y: n.y, w: n.w, h: n.h, score: n.score, instances: n.instances });
+        return c;
+      });
+      const same = next.length === candidates.length && next.every((c, i) => c === candidates[i]);
+      candidates = next;
+      if (!same) renderCandidates(); // 후보가 늘거나 줄었을 때만 목록을 다시 그린다 (입력 중 포커스 유지)
+      setMessage("");
+    } catch (err) {
+      setMessage(err.message, true);
+    } finally {
+      if (mine === refreshSeq) $("candBusy").classList.add("hidden");
+    }
+  }
+
+  async function runAutoDetect(fills = null) {
     if (!source || detecting || registering || zoneMode || zoneDrag) return;
+    refreshSeq += 1; // 진행 중이던 재계산 응답은 버린다
     if (source === "video") autoDetectedFor = videoSerial;
     detecting = true;
     candidates = null;
     syncCand();
     setMessage("AI가 품목을 찾는 중...");
     try {
-      const data = await api("/api/auto-detect", { method: "POST" });
-      candidates = data.candidates.map((c) => ({ ...c, checked: true }));
+      const data = await api("/api/auto-detect", { method: "POST", json: fills ? { fills } : {} });
+      candidates = data.candidates.map((c) => ({ ...c, checked: true, catalogName: c.name }));
       setMessage(candidates.length
         ? `AI가 품목 ${candidates.length}개를 찾았습니다 (${(data.elapsed_ms / 1000).toFixed(1)}초) · 확인 후 [모두 등록]을 누르세요`
         : "품목을 찾지 못했습니다.");
@@ -335,6 +384,8 @@
     const picks = candidates.filter((c) => c.checked !== false);
     if (!picks.length) { setMessage("등록할 후보를 선택하세요.", true); return; }
     registering = true;
+    clearTimeout(fillTimer);
+    refreshSeq += 1;
     $("candRegister").disabled = $("candRetry").disabled = $("candCancel").disabled = true;
     setMessage(`구역 ${picks.length}개 등록 후 초기 실사 중...`);
     let ok = 0;
@@ -368,8 +419,8 @@
     } catch (_) { /* 목록을 못 받으면 기본 프리셋을 그대로 쓴다 */ }
   }
 
-  $("btnAutoDetect").addEventListener("click", runAutoDetect);
-  $("candRetry").addEventListener("click", runAutoDetect);
+  $("btnAutoDetect").addEventListener("click", () => runAutoDetect());
+  $("candRetry").addEventListener("click", () => runAutoDetect(candidates && fillsOf(candidates))); // 재고 가정은 유지한 채 다시 찾는다
   $("candRegister").addEventListener("click", registerCandidates);
   const closeCandidates = () => { if (registering) return; candidates = null; syncCand(); setMessage(""); };
   $("candCancel").addEventListener("click", closeCandidates);

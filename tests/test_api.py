@@ -196,3 +196,17 @@ def test_auto_detect_nothing_found(client):
     mon.segmenter = FakeSam3(mon.segmenter, {})
     res = client.post("/api/auto-detect")
     assert res.status_code == 200 and res.get_json()["candidates"] == []
+
+
+def test_auto_detect_fills_and_range_check(client):
+    mon = client.application.extensions["monitor"]
+    client.post("/frame", data=jpeg(scene(200)), content_type="image/jpeg")
+    mon.segmenter = FakeSam3(mon.segmenter, {"book": [(250.0, 200.0, 390.0, 400.0, 0.82)]})
+    base = client.post("/api/auto-detect").get_json()["candidates"][0]
+    assert base["assumed_fill"] == 80 and base["h"] == 250
+    full = client.post("/api/auto-detect", json={"fills": {"A4 용지": 100}}).get_json()["candidates"][0]
+    assert full["assumed_fill"] == 100 and full["h"] == 200
+    for bad in (10, 150, "abc", True):
+        res = client.post("/api/auto-detect", json={"fills": {"A4 용지": bad}})
+        assert res.status_code == 400, bad
+    assert client.post("/api/auto-detect", json={"fills": [1]}).status_code == 400

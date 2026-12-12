@@ -34,6 +34,8 @@
   let sending = false;
   let drawing = false, dragStart = null, dragRect = null, zoneMode = false;
   let relocateId = null; // 위치를 다시 지정할 구역 (null이면 새 구역 추가)
+  let zoneDrag = null; // 등록된 구역을 끌어 조정하는 중: { id, mode, orig, cur, sx, sy, saving }
+  let hoverZoneId = null; // 마우스가 올라가 있는 구역 (손잡이 표시용)
   let status = null;
   let eventFilter = "all";
   let lastEventId = null; // 새 이벤트 토스트용
@@ -246,6 +248,9 @@
 
   function setZoneMode(on, relocate = null) {
     zoneMode = on;
+    if (on && zoneDrag && !zoneDrag.saving) zoneDrag = null;
+    hoverZoneId = null;
+    overlay.style.cursor = "";
     $("stageAlerts").classList.toggle("hidden", on);
     relocateId = on ? relocate : null;
     overlay.classList.toggle("drawing", on);
@@ -296,19 +301,121 @@
     return [e.clientX - r.left, e.clientY - r.top];
   }
 
+  // ---- 등록된 구역을 끌어서 크기·위치 조정 (구역 추가·위치 재지정 모드가 아닐 때)
+  const HANDLE = 9, EDGE_PX = 8, MIN_ZONE = 20;
+  const CURSORS = { nw: "nwse-resize", se: "nwse-resize", ne: "nesw-resize", sw: "nesw-resize", e: "ew-resize", w: "ew-resize", n: "ns-resize", s: "ns-resize", move: "move" };
+
+  // 마우스 위치(화면 좌표) 아래의 구역과 잡는 위치. 나중에 그려지는 구역이 우선한다.
+  function hitTest(px, py) {
+    const box = contentBox();
+    if (zoneMode || !box || !status || !status.frame_size) return null;
+    const zones = status.zones || [];
+    for (let i = zones.length - 1; i >= 0; i--) {
+      const z = zones[i];
+      const [sx, sy] = toScreen(z.x, z.y, box);
+      const sw = z.w * box.scale, sh = z.h * box.scale;
+      const mx = Math.min(EDGE_PX, sw / 3), my = Math.min(EDGE_PX, sh / 3);
+      if (px < sx - mx || px > sx + sw + mx || py < sy - my || py > sy + sh + my) continue;
+      const dl = Math.abs(px - sx), dr = Math.abs(px - (sx + sw)), dt = Math.abs(py - sy), db = Math.abs(py - (sy + sh));
+      const L = dl <= mx && dl <= dr, R = dr <= mx && dr < dl, T = dt <= my && dt <= db, B = db <= my && db < dt;
+      const mode = (T ? "n" : B ? "s" : "") + (L ? "w" : R ? "e" : "");
+      return { id: z.id, mode: mode || "move" };
+    }
+    return null;
+  }
+
+  // 원래 사각형(프레임 좌표)을 모드에 맞게 dx, dy만큼 옮긴 새 사각형. 프레임 안·최소 크기를 지킨다.
+  function applyDrag(o, mode, dx, dy) {
+    const [W, H] = status.frame_size;
+    const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+    if (mode === "move") return { x: clamp(o.x + dx, 0, W - o.w), y: clamp(o.y + dy, 0, H - o.h), w: o.w, h: o.h };
+    let l = o.x, r = o.x + o.w, t = o.y, b = o.y + o.h;
+    if (mode.includes("w")) l = clamp(o.x + dx, 0, r - MIN_ZONE);
+    if (mode.includes("e")) r = clamp(r + dx, l + MIN_ZONE, W);
+    if (mode.includes("n")) t = clamp(o.y + dy, 0, b - MIN_ZONE);
+    if (mode.includes("s")) b = clamp(b + dy, t + MIN_ZONE, H);
+    return { x: l, y: t, w: r - l, h: b - t };
+  }
+
+  function drawHandles(sx, sy, sw, sh, color) {
+    ctx.setLineDash([]);
+    ctx.fillStyle = "#fff";
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    for (const hx of [sx, sx + sw / 2, sx + sw]) {
+      for (const hy of [sy, sy + sh / 2, sy + sh]) {
+        if (hx === sx + sw / 2 && hy === sy + sh / 2) continue;
+        ctx.fillRect(hx - HANDLE / 2, hy - HANDLE / 2, HANDLE, HANDLE);
+        ctx.strokeRect(hx - HANDLE / 2, hy - HANDLE / 2, HANDLE, HANDLE);
+      }
+    }
+  }
+
+  async function finishZoneDrag() {
+    const d = zoneDrag;
+    if (!d || d.saving) return;
+    const rect = { x: Math.round(d.cur.x), y: Math.round(d.cur.y), w: Math.round(d.cur.w), h: Math.round(d.cur.h) };
+    const changed = ["x", "y", "w", "h"].some((k) => Math.abs(rect[k] - d.orig[k]) >= 2);
+    if (!changed) { zoneDrag = null; return; }
+    d.saving = true;
+    setMessage("구역 조정 저장 후 다시 실사 중...");
+    try {
+      const data = await api(`/api/zones/${d.id}/rect`, { method: "PUT", json: rect });
+      setMessage(`'${data.zone.name}' 구역을 조정했습니다 · 현재 재고 ${pct(data.zone.level)}%`);
+      await refreshStatus();
+    } catch (err) {
+      setMessage(err.message, true);
+    } finally {
+      zoneDrag = null;
+    }
+  }
+
   overlay.addEventListener("pointerdown", (e) => {
-    if (!zoneMode) return;
+    if (!zoneMode) {
+      if (e.button !== 0 || zoneDrag) return;
+      const [px, py] = pointer(e);
+      const hit = hitTest(px, py);
+      const box = contentBox();
+      const z = hit && (status.zones || []).find((q) => q.id === hit.id);
+      if (!z || !box) return;
+      const orig = { x: z.x, y: z.y, w: z.w, h: z.h };
+      zoneDrag = { id: z.id, mode: hit.mode, orig, cur: { ...orig }, sx: px, sy: py, saving: false };
+      overlay.style.cursor = CURSORS[hit.mode];
+      overlay.setPointerCapture(e.pointerId);
+      return;
+    }
     drawing = true;
     dragStart = pointer(e);
     dragRect = null;
     overlay.setPointerCapture(e.pointerId);
   });
   overlay.addEventListener("pointermove", (e) => {
-    if (!drawing) return;
+    if (zoneDrag) {
+      if (zoneDrag.saving) return;
+      const box = contentBox();
+      if (!box || !status?.frame_size) return;
+      const [px, py] = pointer(e);
+      zoneDrag.cur = applyDrag(zoneDrag.orig, zoneDrag.mode, (px - zoneDrag.sx) / box.scale, (py - zoneDrag.sy) / box.scale);
+      return;
+    }
+    if (!drawing) {
+      if (zoneMode) return;
+      const hit = hitTest(...pointer(e));
+      hoverZoneId = hit ? hit.id : null;
+      overlay.style.cursor = hit ? CURSORS[hit.mode] : "";
+      return;
+    }
     const [x, y] = pointer(e);
     dragRect = { x: Math.min(x, dragStart[0]), y: Math.min(y, dragStart[1]), w: Math.abs(x - dragStart[0]), h: Math.abs(y - dragStart[1]) };
   });
+  overlay.addEventListener("pointerleave", () => {
+    if (zoneDrag || zoneMode) return;
+    hoverZoneId = null;
+    overlay.style.cursor = "";
+  });
+  overlay.addEventListener("pointercancel", () => { if (zoneDrag && !zoneDrag.saving) zoneDrag = null; });
   overlay.addEventListener("pointerup", async () => {
+    if (zoneDrag) { await finishZoneDrag(); return; }
     if (!drawing) return;
     drawing = false;
     const box = contentBox();
@@ -374,7 +481,7 @@
 
     if (box && status && status.frame_size) {
       for (const z of status.zones) {
-        ctx.globalAlpha = z.id === relocateId ? 0.35 : 1;
+        ctx.globalAlpha = z.id === relocateId || z.id === zoneDrag?.id ? 0.35 : 1;
         const mismatch = z.ledger && z.ledger.state === "mismatch";
         const color = mismatch ? AMBER_RED : z.alert_active ? AMBER : zoneColor(z.id);
         const [sx, sy] = toScreen(z.x, z.y, box);
@@ -453,8 +560,23 @@
         ctx.fill();
         ctx.fillStyle = "#fff";
         ctx.fillText(label, sx + 9, ly + 18);
+        if (!zoneMode && !zoneDrag && z.id === hoverZoneId) drawHandles(sx, sy, sw, sh, color);
       }
       ctx.globalAlpha = 1;
+
+      if (zoneDrag) {
+        const c = zoneDrag.cur;
+        const [px, py] = toScreen(c.x, c.y, box);
+        const pw = c.w * box.scale, ph = c.h * box.scale;
+        const zc = zoneColor(zoneDrag.id);
+        ctx.fillStyle = hexA(zc, 0.15);
+        ctx.fillRect(px, py, pw, ph);
+        ctx.setLineDash([8, 6]);
+        ctx.strokeStyle = "#fff";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(px, py, pw, ph);
+        drawHandles(px, py, pw, ph, zc);
+      }
     }
 
     if (dragRect) {
@@ -842,7 +964,11 @@
     } catch (err) { setMessage(err.message, true); }
   });
   $("btnDismiss").addEventListener("click", () => api("/api/restart-compare/dismiss", { method: "POST" }).then(refreshStatus).catch(() => {}));
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && zoneMode) setZoneMode(false); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (zoneDrag && !zoneDrag.saving) { zoneDrag = null; overlay.style.cursor = ""; return; }
+    if (zoneMode) setZoneMode(false);
+  });
 
   renderPresets();
   updateButtons();

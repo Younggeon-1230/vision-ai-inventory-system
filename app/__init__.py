@@ -297,6 +297,8 @@ def create_app(config: dict | None = None) -> Flask:
             "error": holder.error,
         }
         data["events"] = repo.events(limit=40)
+        # 움직임 기록에 묻히지 않도록, 입출고·장부·알림 탭은 motion을 뺀 최근 100건에서 거른다
+        data["events_important"] = repo.events(limit=100, exclude_kinds=["motion"])
         for zone in data["zones"]:
             zone["history"] = [
                 {"level": m["level"], "at": m["created_at"], "source": m["source"]}

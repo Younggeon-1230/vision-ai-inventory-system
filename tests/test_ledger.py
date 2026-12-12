@@ -150,15 +150,15 @@ def test_empty_zone_then_start_ledger(tmp_path):
     repo.close()
 
 
-def test_zero_after_stock_is_an_error(tmp_path):
-    """있던 재고가 갑자기 0이 되면 인식 실패일 수 있으므로 오류와 원본 사진을 남긴다."""
+def test_zero_after_stock_is_a_diagnostic(tmp_path):
+    """있던 재고가 갑자기 0이 되면 인식 실패일 수 있으므로 진단 기록과 원본 사진을 남긴다 (오류는 아니다)."""
     m, repo = make_monitor(tmp_path, grace=0)
     feed(m, scene(150))
     zid = m.add_zone("A4 용지", "book", **ROI, alert_threshold=15)["id"]
     assert m.get_zone(zid).level > 0 and "error" not in kinds(m, zid)
     move_then_settle(m, scene(0))
     assert m.get_zone(zid).level == 0
-    assert "error" in kinds(m, zid)
+    assert "diagnostic" in kinds(m, zid) and "error" not in kinds(m, zid)
     assert list((tmp_path / "snap").glob("raw_*"))
     repo.close()
 

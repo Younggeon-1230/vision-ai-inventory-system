@@ -812,7 +812,7 @@
   const KIND_TEXT = {
     increase: "입고", decrease: "반출", alert: "부족", alert_cleared: "해제", motion: "움직임", measure: "실사",
     zone: "구역", zone_removed: "삭제", restart_diff: "재시작 차이", shutdown: "종료", error: "오류", setting: "설정",
-    ledger: "전표", mismatch: "불일치", mismatch_cleared: "일치",
+    ledger: "전표", mismatch: "불일치", mismatch_cleared: "일치", diagnostic: "진단",
   };
   const FILTERS = {
     all: null,
@@ -854,7 +854,7 @@
 
     renderZoneCards(zones);
     renderAlerts(status.alerts, mismatches);
-    renderEvents(status.events || []);
+    renderEvents(status.events || [], status.events_important || []);
     renderCompare(status.restart_compare || []);
     updateButtons();
   }
@@ -1074,7 +1074,7 @@
     knownAlerts = now;
   }
 
-  function renderEvents(events) {
+  function renderEvents(events, important = []) {
     // 새 입고·반출·부족 이벤트는 카메라 화면 위 토스트로도 보여 준다
     if (lastEventId !== null) {
       events.filter((e) => e.id > lastEventId && ["increase", "decrease", "alert", "ledger", "mismatch"].includes(e.kind)).reverse().forEach(toast);
@@ -1082,7 +1082,7 @@
     if (events.length) lastEventId = Math.max(lastEventId ?? 0, events[0].id);
 
     const kinds = FILTERS[eventFilter];
-    const shown = kinds ? events.filter((e) => kinds.includes(e.kind)) : events;
+    const shown = kinds ? important.filter((e) => kinds.includes(e.kind)) : events; // 탭은 motion을 뺀 최근 기록에서 거른다
     const html = shown.length ? shown.map((e) => {
       const zone = e.zone_name ? `<span class="ev-zone"><i style="background:${zoneColor(e.zone_id)}"></i>${escapeHtml(e.zone_name)}</span>` : "";
       return `<li class="${e.kind}"><time>${timeOf(e.created_at)}</time><span class="ev-tag ${e.kind}">${KIND_TEXT[e.kind] || e.kind}</span>` +

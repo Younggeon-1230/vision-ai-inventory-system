@@ -23,3 +23,18 @@ def test_old_database_gets_direction_column(tmp_path):
     assert zone["tolerance"] == 1
     assert repo.transactions(zone["id"]) == []
     repo.close()
+
+
+def test_events_kinds_and_exclude_kinds(tmp_path):
+    repo = Repository(tmp_path / "e.db")
+    zid = repo.create_zone("A4 용지", "book", 1, 2, 30, 40, 25.0, "up", None, 1)
+    for kind in ["motion", "increase", "motion", "alert", "decrease", "motion"]:
+        repo.add_event(zid, kind, kind)
+    repo.add_event(None, "error", "전역 오류")
+    assert len(repo.events(limit=50)) == 7  # 인자 없이 부르면 예전처럼 전부
+    assert [e["kind"] for e in repo.events(kinds=["increase", "decrease"])] == ["decrease", "increase"]
+    assert "motion" not in [e["kind"] for e in repo.events(exclude_kinds=["motion"], limit=50)]
+    assert [e["kind"] for e in repo.events(kinds=["motion", "alert"], exclude_kinds=["motion"])] == ["alert"]
+    assert len(repo.events(zone_id=zid, exclude_kinds=["motion"], limit=50)) == 3  # 구역 조건과 함께 (전역 오류 제외)
+    assert len(repo.events(exclude_kinds=["motion"], limit=2)) == 2  # limit은 거른 뒤에 적용된다
+    repo.close()

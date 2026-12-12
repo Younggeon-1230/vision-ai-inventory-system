@@ -153,11 +153,27 @@ class Repository:
         )
         return int(cur.lastrowid)
 
-    def events(self, zone_id: int | None = None, limit: int = 30) -> list[dict]:
+    def events(
+        self,
+        zone_id: int | None = None,
+        limit: int = 30,
+        kinds: list[str] | None = None,
+        exclude_kinds: list[str] | None = None,
+    ) -> list[dict]:
+        """최근 이벤트. kinds = 이 종류만, exclude_kinds = 이 종류는 뺀다 (둘 다 없으면 전부)."""
         base = "SELECT e.*, z.name AS zone_name FROM events e LEFT JOIN zones z ON z.id = e.zone_id"
-        if zone_id is None:
-            return self._query(f"{base} ORDER BY e.id DESC LIMIT ?", (limit,))
-        return self._query(f"{base} WHERE e.zone_id = ? ORDER BY e.id DESC LIMIT ?", (zone_id, limit))
+        where, params = [], []
+        if zone_id is not None:
+            where.append("e.zone_id = ?")
+            params.append(zone_id)
+        if kinds:
+            where.append(f"e.kind IN ({','.join('?' * len(kinds))})")
+            params.extend(kinds)
+        if exclude_kinds:
+            where.append(f"e.kind NOT IN ({','.join('?' * len(exclude_kinds))})")
+            params.extend(exclude_kinds)
+        clause = f" WHERE {' AND '.join(where)}" if where else ""
+        return self._query(f"{base}{clause} ORDER BY e.id DESC LIMIT ?", (*params, limit))
 
     def event_counts(self, since: str) -> dict[str, int]:
         rows = self._query("SELECT kind, COUNT(*) AS n FROM events WHERE created_at >= ? GROUP BY kind", (since,))

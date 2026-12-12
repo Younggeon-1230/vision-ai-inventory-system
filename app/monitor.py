@@ -627,7 +627,7 @@ class ZoneMonitor:
             detail = f"최고 점수 {best:.2f}" if best is not None else "후보 없음"
             if thr is not None:
                 detail += f" / 기준 {thr:.2f}"
-            self.repo.add_event(rt.id, "error", f"인식 0개 ({detail}) · 원본 {raw_name}")
+            self.repo.add_event(rt.id, "diagnostic", f"인식 0개 ({detail}) · 원본 {raw_name}")
 
         before, after = rt.level, level_res.level
         self.repo.add_measurement(rt.id, after, result.instances, source, self.segmenter.name, image_name)

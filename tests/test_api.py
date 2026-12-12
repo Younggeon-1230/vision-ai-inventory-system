@@ -210,3 +210,14 @@ def test_auto_detect_fills_and_range_check(client):
         res = client.post("/api/auto-detect", json={"fills": {"A4 용지": bad}})
         assert res.status_code == 400, bad
     assert client.post("/api/auto-detect", json={"fills": [1]}).status_code == 400
+
+
+def test_status_events_important_skips_motion(client):
+    repo = client.application.extensions["repo"]
+    repo.add_event(None, "alert", "부족 알림")
+    for _ in range(120):  # 움직임이 최근 기록을 가득 채운 상황
+        repo.add_event(None, "motion", "움직임")
+    st = client.get("/api/status").get_json()
+    assert len(st["events"]) == 40 and all(e["kind"] == "motion" for e in st["events"])
+    kinds = [e["kind"] for e in st["events_important"]]
+    assert kinds == ["alert"] and "motion" not in kinds
